@@ -1,6 +1,6 @@
 use egui::{Id, Ui, WidgetText};
 
-use crate::{NodePath, TabStyle};
+use crate::{DockState, NodePath, TabDestination, TabPath, TabStyle};
 
 /// Defines how a tab should behave and be rendered inside a [`Tree`](crate::Tree).
 pub trait TabViewer {
@@ -91,6 +91,31 @@ pub trait TabViewer {
     ///
     /// Returns `false` if this tab should never be turned into a window.
     fn allowed_in_windows(&self, _tab: &mut Self::Tab) -> bool {
+        true
+    }
+
+    /// Specifies whether the tab at `source` may move to `destination`.
+    ///
+    /// Asked before the dock state changes, for every move a user can
+    /// make: a drag that appends the tab to a leaf, inserts it into a tab
+    /// bar, splits a leaf, fills an empty surface or opens a new window,
+    /// and the tab context menu's eject button. One answer decides both
+    /// what a drag highlights and what a drop does: a refused destination
+    /// is neither highlighted nor taken, and does not fall back to a new
+    /// window. A refused eject hides the button.
+    ///
+    /// `dock_state` is the state before the move. For
+    /// [`TabDestination::Window`] the rect is where the new window would
+    /// open.
+    ///
+    /// This is asked in addition to [`allowed_in_windows`](Self::allowed_in_windows),
+    /// never instead of it. By default, every move is allowed.
+    fn allowed_move(
+        &self,
+        _dock_state: &DockState<Self::Tab>,
+        _source: TabPath,
+        _destination: &TabDestination,
+    ) -> bool {
         true
     }
 

@@ -173,6 +173,11 @@ impl DragDropState {
         self.hover.tab.is_some()
     }
 
+    /// Resolves the destination with the drop buttons drawn over the hovered leaf.
+    ///
+    /// `allowed` is the tab viewer's answer for a destination: a refused one
+    /// gets no button, and a leaf that refuses every button it could offer is
+    /// not highlighted.
     pub(super) fn resolve_icon_based(
         &mut self,
         ui: &Ui,
@@ -180,70 +185,90 @@ impl DragDropState {
         allowed_splits: AllowedSplits,
         windows_allowed: bool,
         window_bounds: Rect,
+        allowed: &dyn Fn(&TabDestination) -> bool,
     ) -> Option<TabDestination> {
         assert!(!self.is_on_title_bar());
 
-        draw_highlight_rect(self.hover.rect, ui, style);
-        let mut hovering_buttons = false;
-        let total_button_spacing = style.overlay.button_spacing * 2.0;
-        let (rect, pointer) = (self.hover.rect, self.pointer);
-        let rect = rect.shrink(style.overlay.button_spacing);
-        let shortest_side = ((rect.width() - total_button_spacing) / 3.0)
-            .min((rect.height() - total_button_spacing) / 3.0)
-            .min(style.overlay.max_button_size);
+        let pointer = self.pointer;
+        let window = windows_allowed
+            .then(|| TabDestination::Window(Rect::from_min_size(pointer, self.drag.rect.size())))
+            .filter(|destination| allowed(destination));
 
-        let mut destination: Option<TabDestination> = windows_allowed
-            .then(|| TabDestination::Window(Rect::from_min_size(pointer, self.drag.rect.size())));
-
-        let center = rect.center();
-        let rect = Rect::from_center_size(center, Vec2::splat(shortest_side));
-
-        if button_ui(rect, ui, &mut hovering_buttons, pointer, style, None) {
-            match self.hover.dst {
-                TreeComponent::Node(path) => {
-                    destination = Some(TabDestination::Node(path, TabInsert::Append))
-                }
-                TreeComponent::Surface(surface) => {
-                    destination = Some(TabDestination::EmptySurface(surface))
-                }
-                _ => (),
-            }
-        }
-
-        for split in [Split::Below, Split::Right, Split::Above, Split::Left] {
-            match allowed_splits {
-                AllowedSplits::TopBottomOnly if !split.is_top_bottom() => continue,
-                AllowedSplits::LeftRightOnly if !split.is_left_right() => continue,
-                AllowedSplits::None => continue,
-                _ => {
-                    let offset_value = shortest_side + style.overlay.button_spacing;
-                    let offset_vector = match split {
-                        Split::Above => vec2(0.0, -offset_value),
-                        Split::Below => vec2(0.0, offset_value),
-                        Split::Left => vec2(-offset_value, 0.0),
-                        Split::Right => vec2(offset_value, 0.0),
-                    };
-                    if button_ui(
-                        Rect::from_center_size(center + offset_vector, Vec2::splat(shortest_side)),
-                        ui,
-                        &mut hovering_buttons,
-                        pointer,
-                        style,
-                        Some(split),
-                    ) && let TreeComponent::Node(path) = self.hover.dst
-                    {
-                        destination = Some(TabDestination::Node(path, TabInsert::Split(split)))
-                    }
-                }
-            }
-        }
-        let hovering_rect = self.hover.rect.contains(pointer);
-        let target_lock_state = match (hovering_rect, hovering_buttons) {
-            (false, false) => LockState::Unlocked,
-            (_, true) => LockState::HardLock,
-            (true, _) => LockState::SoftLock,
+        // What the hovered leaf could offer, before the tab viewer is asked.
+        let centre_offer = match self.hover.dst {
+            TreeComponent::Node(path) => Some(TabDestination::Node(path, TabInsert::Append)),
+            TreeComponent::Surface(surface) => Some(TabDestination::EmptySurface(surface)),
+            TreeComponent::Tab(_) => None,
         };
-        self.update_lock(target_lock_state, style, ui.ctx());
+        let split_offers: Vec<(Split, TabDestination)> = match self.hover.dst {
+            TreeComponent::Node(path) => [Split::Below, Split::Right, Split::Above, Split::Left]
+                .into_iter()
+                .filter(|split| match allowed_splits {
+                    AllowedSplits::All => true,
+                    AllowedSplits::TopBottomOnly => split.is_top_bottom(),
+                    AllowedSplits::LeftRightOnly => split.is_left_right(),
+                    AllowedSplits::None => false,
+                })
+                .map(|split| (split, TabDestination::Node(path, TabInsert::Split(split))))
+                .collect(),
+            _ => Vec::new(),
+        };
+        let offered = centre_offer.is_some() || !split_offers.is_empty();
+        let centre = centre_offer.filter(|destination| allowed(destination));
+        let splits: Vec<(Split, TabDestination)> = split_offers
+            .into_iter()
+            .filter(|(_, destination)| allowed(destination))
+            .collect();
+
+        let mut destination = window;
+        if offered && centre.is_none() && splits.is_empty() {
+            // The leaf takes the tab nowhere: neither highlighted nor held.
+            self.update_lock(LockState::Unlocked, style, ui.ctx());
+        } else {
+            draw_highlight_rect(self.hover.rect, ui, style);
+            let mut hovering_buttons = false;
+            let total_button_spacing = style.overlay.button_spacing * 2.0;
+            let rect = self.hover.rect.shrink(style.overlay.button_spacing);
+            let shortest_side = ((rect.width() - total_button_spacing) / 3.0)
+                .min((rect.height() - total_button_spacing) / 3.0)
+                .min(style.overlay.max_button_size);
+
+            let center = rect.center();
+            let rect = Rect::from_center_size(center, Vec2::splat(shortest_side));
+
+            if let Some(centre) = centre
+                && button_ui(rect, ui, &mut hovering_buttons, pointer, style, None)
+            {
+                destination = Some(centre);
+            }
+
+            for (split, split_destination) in splits {
+                let offset_value = shortest_side + style.overlay.button_spacing;
+                let offset_vector = match split {
+                    Split::Above => vec2(0.0, -offset_value),
+                    Split::Below => vec2(0.0, offset_value),
+                    Split::Left => vec2(-offset_value, 0.0),
+                    Split::Right => vec2(offset_value, 0.0),
+                };
+                if button_ui(
+                    Rect::from_center_size(center + offset_vector, Vec2::splat(shortest_side)),
+                    ui,
+                    &mut hovering_buttons,
+                    pointer,
+                    style,
+                    Some(split),
+                ) {
+                    destination = Some(split_destination);
+                }
+            }
+            let hovering_rect = self.hover.rect.contains(pointer);
+            let target_lock_state = match (hovering_rect, hovering_buttons) {
+                (false, false) => LockState::Unlocked,
+                (_, true) => LockState::HardLock,
+                (true, _) => LockState::SoftLock,
+            };
+            self.update_lock(target_lock_state, style, ui.ctx());
+        }
         if let Some(TabDestination::Window(rect)) = destination {
             let rect = self.window_preview_rect(rect);
             let rect_bounded = constrain_rect_to_area(ui, rect, window_bounds);
@@ -252,6 +277,11 @@ impl DragDropState {
         destination
     }
 
+    /// Resolves the destination from where the pointer is in the hovered leaf.
+    ///
+    /// `allowed` is the tab viewer's answer for a destination: a refused one
+    /// is neither highlighted nor returned, and does not fall back to a new
+    /// window.
     pub(super) fn resolve_traditional(
         &mut self,
         ui: &Ui,
@@ -259,15 +289,21 @@ impl DragDropState {
         allowed_splits: AllowedSplits,
         windows_allowed: bool,
         window_bounds: Rect,
+        allowed: &dyn Fn(&TabDestination) -> bool,
     ) -> Option<TabDestination> {
         // If windows are not allowed, any hover over a window is immediately disallowed.
         if !windows_allowed && self.hover.dst.surface_address() != SurfaceIndex::main() {
             return None;
         }
-        draw_highlight_rect(self.hover.rect, ui, style);
 
         // Deals with hovers over tab bar and tab titles.
         if let Some(rect) = self.hover.tab {
+            let destination = self.hover.dst.as_tab_destination();
+            if !allowed(&destination) {
+                self.update_lock(LockState::Unlocked, style, ui.ctx());
+                return None;
+            }
+            draw_highlight_rect(self.hover.rect, ui, style);
             draw_drop_rect(rect, ui, style);
             let target_lock_state = if rect.contains(self.pointer) {
                 LockState::SoftLock
@@ -275,7 +311,7 @@ impl DragDropState {
                 LockState::Unlocked
             };
             self.update_lock(target_lock_state, style, ui.ctx());
-            return Some(self.hover.dst.as_tab_destination());
+            return Some(destination);
         }
 
         // Main cases, splits, window creations, etc.
@@ -353,6 +389,13 @@ impl DragDropState {
             _ => None,
         });
 
+        if final_result.is_some_and(|destination| !allowed(&destination)) {
+            // A refused destination is neither highlighted nor held.
+            self.update_lock(LockState::Unlocked, style, ui.ctx());
+            return None;
+        }
+
+        draw_highlight_rect(hover_rect, ui, style);
         self.update_lock(LockState::SoftLock, style, ui.ctx());
 
         // Draw the overlay

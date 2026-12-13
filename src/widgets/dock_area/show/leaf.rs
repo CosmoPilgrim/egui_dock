@@ -2,9 +2,9 @@ use std::ops::RangeInclusive;
 
 use egui::{
     Align, Align2, Button, Color32, CornerRadius, CursorIcon, Frame, Id, Key, LayerId, Layout,
-    NumExt, Order, Popup, PopupCloseBehavior, Rect, Response, ScrollArea, Sense, Shape, Stroke,
-    StrokeKind, TextStyle, Ui, UiBuilder, Vec2, WidgetText, emath::TSTransform, epaint::TextShape,
-    lerp, pos2, vec2,
+    NumExt, Order, Popup, PopupCloseBehavior, Pos2, Rect, Response, ScrollArea, Sense, Shape,
+    Stroke, StrokeKind, TextStyle, Ui, UiBuilder, Vec2, WidgetText, emath::TSTransform,
+    epaint::TextShape, lerp, pos2, vec2,
 };
 
 use crate::NodePath;
@@ -12,7 +12,8 @@ use crate::dock_area::tab_removal::{ForcedRemoval, TabRemoval};
 use crate::node::LeafNode;
 use crate::tab_viewer::OnCloseResponse;
 use crate::{
-    DockArea, Node, NodeIndex, Style, SurfaceIndex, TabAddAlign, TabIndex, TabStyle, TabViewer,
+    DockArea, Node, NodeIndex, Style, SurfaceIndex, TabAddAlign, TabDestination, TabIndex,
+    TabStyle, TabViewer,
     dock_area::{
         drag_and_drop::{DragData, DragDropState, HoverData, TreeComponent},
         state::State,
@@ -391,6 +392,18 @@ impl<Tab> DockArea<'_, Tab> {
                         Button::new(&self.dock_state.translations.tab_context_menu.close_button);
 
                     response.context_menu(|ui| {
+                        // Eject opens the window where `DockArea::show_inside` detaches it.
+                        let window = TabDestination::Window(Rect::from_min_size(
+                            state.last_hover_pos.unwrap_or(Pos2::ZERO),
+                            self.dock_state[path]
+                                .rect()
+                                .map_or(vec2(100., 150.), |rect| rect.size()),
+                        ));
+                        let eject_allowed = tab_viewer.allowed_move(
+                            self.dock_state,
+                            (path, tab_index).into(),
+                            &window,
+                        );
                         let leaf = self.dock_state[path]
                             .get_leaf_mut()
                             .expect("This node must be a leaf");
@@ -399,6 +412,7 @@ impl<Tab> DockArea<'_, Tab> {
                         tab_viewer.context_menu(ui, tab, path);
                         if (path.surface.is_main() || !is_lonely_tab)
                             && tab_viewer.allowed_in_windows(tab)
+                            && eject_allowed
                             && ui.add(eject_button).clicked()
                         {
                             self.to_detach.push((path, tab_index).into());

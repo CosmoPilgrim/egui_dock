@@ -9,8 +9,8 @@ use crate::NodePath;
 use crate::dock_area::tab_removal::ForcedRemoval;
 use crate::tab_viewer::OnCloseResponse;
 use crate::{
-    AllowedSplits, DockArea, Node, NodeIndex, OverlayType, Style, SurfaceIndex, TabDestination,
-    TabViewer,
+    AllowedSplits, DockArea, DockState, Node, NodeIndex, OverlayType, Style, SurfaceIndex,
+    TabDestination, TabViewer,
     utils::{expand_to_pixel, fade_dock_style, map_to_pixel},
 };
 
@@ -210,12 +210,15 @@ impl<Tab> DockArea<'_, Tab> {
         };
         let allowed_splits = self.allowed_splits & restricted_splits;
 
-        let allowed_in_window = match drag_state.drag.src {
+        let (source, allowed_in_window) = match drag_state.drag.src {
             TreeComponent::Tab(path) => {
                 let Node::Leaf(leaf) = &mut self.dock_state[path.node_path()] else {
                     unreachable!("tab drags can only come from leaf nodes")
                 };
-                tab_viewer.allowed_in_windows(&mut leaf.tabs[path.tab.0])
+                (
+                    path,
+                    tab_viewer.allowed_in_windows(&mut leaf.tabs[path.tab.0]),
+                )
             }
             _ => todo!("collections of tabs, like nodes or surfaces, can't be dragged! (yet)"),
         };
@@ -223,6 +226,11 @@ impl<Tab> DockArea<'_, Tab> {
         if let Some(pointer) = state.last_hover_pos {
             drag_state.pointer = pointer;
         }
+
+        // The tab viewer's answer decides both the highlight and the drop.
+        let dock_state: &DockState<Tab> = self.dock_state;
+        let allowed =
+            |destination: &TabDestination| tab_viewer.allowed_move(dock_state, source, destination);
 
         let window_bounds = self.window_bounds.unwrap();
         match (style.overlay.overlay_type, drag_state.is_on_title_bar()) {
@@ -232,6 +240,7 @@ impl<Tab> DockArea<'_, Tab> {
                 allowed_splits,
                 allowed_in_window,
                 window_bounds,
+                &allowed,
             ),
             (OverlayType::Widgets, false) => drag_state.resolve_icon_based(
                 ui,
@@ -239,6 +248,7 @@ impl<Tab> DockArea<'_, Tab> {
                 allowed_splits,
                 allowed_in_window,
                 window_bounds,
+                &allowed,
             ),
         }
     }
