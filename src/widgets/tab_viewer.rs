@@ -102,7 +102,10 @@ pub trait TabViewer {
     /// and the tab context menu's eject button. One answer decides both
     /// what a drag highlights and what a drop does: a refused destination
     /// is neither highlighted nor taken, and does not fall back to a new
-    /// window. A refused eject hides the button.
+    /// window. A leaf that refuses every destination its body offers (its
+    /// append and its splits) is a refused target as a whole: a drop
+    /// anywhere on its body opens no window either. A refused eject hides
+    /// the button.
     ///
     /// `dock_state` is the state before the move. For
     /// [`TabDestination::Window`] the rect is where the new window would

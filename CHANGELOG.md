@@ -7,7 +7,8 @@
 - `TabViewer::allowed_move`: asked before a tab moves, for a drag that appends the tab to a leaf, inserts it into a
   tab bar, splits a leaf, fills an empty surface or opens a new window, and for the tab context menu's eject button.
   One answer decides both the highlight and the drop: a refused destination is neither highlighted nor taken and does
-  not fall back to a new window; a refused eject hides the button. By default every move is allowed.
+  not fall back to a new window, and a leaf that refuses every destination its body offers opens no window from its
+  body either; a refused eject hides the button. By default every move is allowed.
 - `TabInsert` and `TabDestination` derive `Clone`, `Copy`, `Debug` and `PartialEq`; `TabInsert` also derives `Eq` and
   `Hash`.
 

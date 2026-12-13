@@ -360,13 +360,60 @@ fn a_refused_window_is_not_opened() {
 }
 
 #[test]
+fn a_leaf_that_refuses_everything_floats_nothing() {
+    // B refuses every destination in its body, and windows are allowed: a
+    // drop over B, off its buttons or in its window zone, opens no window.
+    // Over A's own leaf, which takes the tab, the same drop does.
+    let refuse_b: fn() -> Policy = || {
+        Box::new(|state, _, destination| match destination {
+            TabDestination::Node(path, _) => {
+                *path
+                    != state
+                        .find_tab(&"B".to_owned())
+                        .expect("B stays")
+                        .node_path()
+            }
+            TabDestination::Window(_) | TabDestination::EmptySurface(_) => true,
+        })
+    };
+    for (overlay, x, y) in [
+        (OverlayType::HighlightedAreas, 0.2, 0.0),
+        (OverlayType::Widgets, 0.3, 0.3),
+    ] {
+        for (over, windows) in [("B", 1), ("A", 2)] {
+            let mut harness = Harness::new(overlay, refuse_b());
+            harness.frame(vec![]);
+            let rect = harness.leaf_rect(over);
+            let to = rect.center() + vec2(x * rect.width(), y * rect.height());
+            let held = harness.drag_a_to(to, true);
+            if over == "B" {
+                assert_eq!(
+                    filled(&held, LEAF_HIGHLIGHT),
+                    0,
+                    "{overlay:?}: B is not highlighted"
+                );
+            }
+            assert_eq!(
+                harness.surfaces(),
+                windows,
+                "{overlay:?}: a drop over {over}"
+            );
+        }
+    }
+}
+
+#[test]
 fn the_drop_buttons_follow_the_answer() {
     let only_append: Policy = Box::new(|_, _, destination| {
         matches!(destination, TabDestination::Node(_, TabInsert::Append))
     });
+    let only_splits: Policy = Box::new(|_, _, destination| {
+        matches!(destination, TabDestination::Node(_, TabInsert::Split(_)))
+    });
     for (policy, buttons) in [
         (allow_all(), 5),
         (only_append, 1),
+        (only_splits, 4),
         (refuse_b_and_windows(), 0),
     ] {
         let mut harness = Harness::new(OverlayType::Widgets, policy);
