@@ -4,19 +4,28 @@ use egui::{
 };
 use paste::paste;
 
-use super::{drag_and_drop::TreeComponent, state::State, tab_removal::TabRemoval};
+use super::{
+    drag_and_drop::{HoverData, TreeComponent, hover_refused},
+    state::State,
+    tab_removal::TabRemoval,
+};
 use crate::NodePath;
 use crate::dock_area::tab_removal::ForcedRemoval;
 use crate::tab_viewer::OnCloseResponse;
 use crate::{
-    AllowedSplits, DockArea, DockState, Node, NodeIndex, OverlayType, Style, SurfaceIndex,
-    TabDestination, TabViewer,
+    AllowedSplits, DockArea, DockState, MoveRegion, Node, NodeIndex, OverlayType, Style,
+    SurfaceIndex, TabDestination, TabMove, TabViewer,
     utils::{expand_to_pixel, fade_dock_style, map_to_pixel},
 };
 
 mod leaf;
 mod main_surface;
 mod window_surface;
+
+/// The egui id of the window that shows a floating surface.
+fn window_id(surface: SurfaceIndex) -> egui::Id {
+    egui::Id::new(format!("window {surface:?}"))
+}
 
 impl<Tab> DockArea<'_, Tab> {
     /// Shows the docking hierarchy inside a [`Ui`].
@@ -229,8 +238,38 @@ impl<Tab> DockArea<'_, Tab> {
 
         // The tab viewer's answer decides both the highlight and the drop.
         let dock_state: &DockState<Tab> = self.dock_state;
-        let allowed =
-            |destination: &TabDestination| tab_viewer.allowed_move(dock_state, source, destination);
+        let allowed = |destination: &TabDestination, region: MoveRegion| {
+            tab_viewer.allowed_move(
+                dock_state,
+                &TabMove {
+                    source,
+                    destination: *destination,
+                    region,
+                },
+            )
+        };
+
+        // The place under the pointer now decides first. The overlay's
+        // hover comes a frame late and may be held from an earlier target,
+        // and a release can land in the same frame as the last move: a
+        // refused place under the pointer wins over both, and over the
+        // window fallback.
+        let pointer_now = ui
+            .input(|i| i.pointer.interact_pos())
+            .or(state.last_hover_pos);
+        if let Some(under) = pointer_now.and_then(|pos| self.hover_at(ui.ctx(), pos)) {
+            let deserted = matches!(under.dst, TreeComponent::Node(path)
+                if path == source.node_path() && self.dock_state[path].tabs_count() == 1);
+            let under_splits = if deserted {
+                AllowedSplits::None
+            } else {
+                self.allowed_splits
+            };
+            if hover_refused(&under, under_splits, &allowed) {
+                drag_state.release_hold();
+                return None;
+            }
+        }
 
         let window_bounds = self.window_bounds.unwrap();
         match (style.overlay.overlay_type, drag_state.is_on_title_bar()) {
@@ -253,7 +292,38 @@ impl<Tab> DockArea<'_, Tab> {
         }
     }
 
-    /// Show a single surface of a [`DockState`].
+    /// The leaf under `pos`, as the overlay would hover it: the topmost
+    /// floating window's leaf there, else the main surface's. A position in
+    /// a leaf's tab bar hovers the bar.
+    fn hover_at(&self, ctx: &Context, pos: Pos2) -> Option<HoverData> {
+        let layer = ctx.layer_id_at(pos).map(|layer| layer.id);
+        let surface = self
+            .dock_state
+            .valid_surface_indices()
+            .iter()
+            .copied()
+            .find(|surface| !surface.is_main() && Some(window_id(*surface)) == layer)
+            .unwrap_or(SurfaceIndex::main());
+        let bar = self.style.as_ref()?.tab_bar.height;
+        self.dock_state[surface]
+            .breadth_first_index_iter()
+            .find_map(|node| {
+                let rect = match &self.dock_state[surface][node] {
+                    Node::Leaf(leaf) => leaf.rect,
+                    _ => return None,
+                };
+                rect.contains(pos).then(|| {
+                    let tabbar = Rect::from_min_size(rect.min, Vec2::new(rect.width(), bar));
+                    HoverData {
+                        rect,
+                        dst: TreeComponent::Node(NodePath { surface, node }),
+                        tab: tabbar.contains(pos).then_some(tabbar),
+                    }
+                })
+            })
+    }
+
+    /// Show a single surface of a [`DockState`].    /// Show a single surface of a [`DockState`].
     fn show_surface_inside(
         &mut self,
         surf_index: SurfaceIndex,

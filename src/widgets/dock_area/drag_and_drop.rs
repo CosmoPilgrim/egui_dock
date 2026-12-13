@@ -7,8 +7,8 @@ use egui::{
 };
 
 use crate::{
-    AllowedSplits, NodeIndex, NodePath, Split, Style, SurfaceIndex, TabDestination, TabInsert,
-    TabPath,
+    AllowedSplits, MoveRegion, NodeIndex, NodePath, Split, Style, SurfaceIndex, TabDestination,
+    TabInsert, TabPath,
 };
 
 #[derive(Debug, Clone)]
@@ -142,6 +142,13 @@ fn button_ui(
     is_mouse_over
 }
 
+/// Where a drop button drawn in `rect` takes the pointer, as [`button_ui`]
+/// tests it.
+fn button_hit_rect(rect: Rect, style: &Style) -> Rect {
+    rect.shrink(rect.width() * 0.1)
+        .expand(style.overlay.feel.interact_expansion)
+}
+
 const DASHED_LINE_ALPHAS: [f32; 8] = [
     0.0625, 0.1875, 0.3125, 0.4375, 0.5625, 0.6875, 0.8125, 0.9375,
 ];
@@ -167,52 +174,73 @@ pub(super) struct DragDropState {
     pub locked: Option<f64>,
 }
 
+/// The tab viewer's answer for a destination asked for from a region.
+pub(super) type Allowed<'a> = &'a dyn Fn(&TabDestination, MoveRegion) -> bool;
+
+/// Every destination a hovered leaf or empty surface offers in its body: an
+/// append or an empty surface first, then each allowed split.
+fn body_offers(dst: &TreeComponent, allowed_splits: AllowedSplits) -> Vec<TabDestination> {
+    match *dst {
+        TreeComponent::Node(path) => std::iter::once(TabDestination::Node(path, TabInsert::Append))
+            .chain(
+                [Split::Below, Split::Right, Split::Above, Split::Left]
+                    .into_iter()
+                    .filter(|split| match allowed_splits {
+                        AllowedSplits::All => true,
+                        AllowedSplits::TopBottomOnly => split.is_top_bottom(),
+                        AllowedSplits::LeftRightOnly => split.is_left_right(),
+                        AllowedSplits::None => false,
+                    })
+                    .map(|split| TabDestination::Node(path, TabInsert::Split(split))),
+            )
+            .collect(),
+        TreeComponent::Surface(surface) => vec![TabDestination::EmptySurface(surface)],
+        TreeComponent::Tab(_) => Vec::new(),
+    }
+}
+
+/// Whether a leaf refuses every destination its body offers. Such a leaf
+/// is a refused target as a whole: hovering it highlights nothing, and a
+/// drop on it does not fall back to a new window.
+fn body_refused(dst: &TreeComponent, allowed_splits: AllowedSplits, allowed: Allowed<'_>) -> bool {
+    let offers = body_offers(dst, allowed_splits);
+    !offers.is_empty()
+        && !offers
+            .iter()
+            .any(|destination| allowed(destination, MoveRegion::Body))
+}
+
+/// Whether the hovered place refuses the tab: its tab bar when the hover is
+/// on it, otherwise its body as a whole.
+pub(super) fn hover_refused(
+    hover: &HoverData,
+    allowed_splits: AllowedSplits,
+    allowed: Allowed<'_>,
+) -> bool {
+    if hover.tab.is_some() {
+        !allowed(&hover.dst.as_tab_destination(), MoveRegion::TabBar)
+    } else {
+        body_refused(&hover.dst, allowed_splits, allowed)
+    }
+}
+
 impl DragDropState {
     // Determines if the hover data implies we're hovering over a tab or the tab title bar.
     pub(super) fn is_on_title_bar(&self) -> bool {
         self.hover.tab.is_some()
     }
 
-    /// Every destination the hovered leaf or empty surface offers in its
-    /// body: an append or an empty surface, and each allowed split.
-    fn body_offers(&self, allowed_splits: AllowedSplits) -> Vec<TabDestination> {
-        match self.hover.dst {
-            TreeComponent::Node(path) => {
-                std::iter::once(TabDestination::Node(path, TabInsert::Append))
-                    .chain(
-                        [Split::Below, Split::Right, Split::Above, Split::Left]
-                            .into_iter()
-                            .filter(|split| match allowed_splits {
-                                AllowedSplits::All => true,
-                                AllowedSplits::TopBottomOnly => split.is_top_bottom(),
-                                AllowedSplits::LeftRightOnly => split.is_left_right(),
-                                AllowedSplits::None => false,
-                            })
-                            .map(|split| TabDestination::Node(path, TabInsert::Split(split))),
-                    )
-                    .collect()
-            }
-            TreeComponent::Surface(surface) => vec![TabDestination::EmptySurface(surface)],
-            TreeComponent::Tab(_) => Vec::new(),
-        }
-    }
-
-    /// Whether the hovered leaf refuses every destination its body offers.
-    /// Such a leaf is a refused target as a whole: hovering it highlights
-    /// nothing, and a drop on it does not fall back to a new window.
-    fn body_refused(
-        &self,
-        allowed_splits: AllowedSplits,
-        allowed: &dyn Fn(&TabDestination) -> bool,
-    ) -> bool {
-        let offers = self.body_offers(allowed_splits);
-        !offers.is_empty() && !offers.iter().any(allowed)
+    /// Lets go of the held target, as a refused place under the pointer
+    /// requires.
+    pub(super) fn release_hold(&mut self) {
+        self.locked = None;
     }
 
     /// Resolves the destination with the drop buttons drawn over the hovered leaf.
     ///
     /// `allowed` is the tab viewer's answer for a destination: a refused one
-    /// gets no button, and a leaf that refuses every button it could offer is
+    /// gets no button, and its place stays a refused target rather than the
+    /// window fallback; a leaf that refuses every button it could offer is
     /// neither highlighted nor turned into a new window.
     pub(super) fn resolve_icon_based(
         &mut self,
@@ -221,12 +249,12 @@ impl DragDropState {
         allowed_splits: AllowedSplits,
         windows_allowed: bool,
         window_bounds: Rect,
-        allowed: &dyn Fn(&TabDestination) -> bool,
+        allowed: Allowed<'_>,
     ) -> Option<TabDestination> {
         assert!(!self.is_on_title_bar());
 
         let pointer = self.pointer;
-        if self.body_refused(allowed_splits, allowed) {
+        if body_refused(&self.hover.dst, allowed_splits, allowed) {
             // The leaf takes the tab nowhere: neither highlighted, nor held,
             // nor turned into a new window.
             self.update_lock(LockState::Unlocked, style, ui.ctx());
@@ -234,54 +262,45 @@ impl DragDropState {
         }
         let window = windows_allowed
             .then(|| TabDestination::Window(Rect::from_min_size(pointer, self.drag.rect.size())))
-            .filter(|destination| allowed(destination));
-
-        let mut offers = self.body_offers(allowed_splits).into_iter();
-        let centre = offers.next().filter(|destination| allowed(destination));
-        let splits: Vec<(Split, TabDestination)> = offers
-            .filter_map(|destination| match destination {
-                TabDestination::Node(_, TabInsert::Split(split)) => Some((split, destination)),
-                _ => None,
-            })
-            .filter(|(_, destination)| allowed(destination))
-            .collect();
+            .filter(|destination| allowed(destination, MoveRegion::Body));
 
         let mut destination = window;
         draw_highlight_rect(self.hover.rect, ui, style);
         let mut hovering_buttons = false;
+        let mut over_refused_button = false;
         let total_button_spacing = style.overlay.button_spacing * 2.0;
         let rect = self.hover.rect.shrink(style.overlay.button_spacing);
         let shortest_side = ((rect.width() - total_button_spacing) / 3.0)
             .min((rect.height() - total_button_spacing) / 3.0)
             .min(style.overlay.max_button_size);
-
         let center = rect.center();
-        let rect = Rect::from_center_size(center, Vec2::splat(shortest_side));
+        let offset_value = shortest_side + style.overlay.button_spacing;
 
-        if let Some(centre) = centre
-            && button_ui(rect, ui, &mut hovering_buttons, pointer, style, None)
-        {
-            destination = Some(centre);
-        }
-
-        for (split, split_destination) in splits {
-            let offset_value = shortest_side + style.overlay.button_spacing;
-            let offset_vector = match split {
-                Split::Above => vec2(0.0, -offset_value),
-                Split::Below => vec2(0.0, offset_value),
-                Split::Left => vec2(-offset_value, 0.0),
-                Split::Right => vec2(offset_value, 0.0),
+        for offer in body_offers(&self.hover.dst, allowed_splits) {
+            let split = match offer {
+                TabDestination::Node(_, TabInsert::Split(split)) => Some(split),
+                _ => None,
             };
-            if button_ui(
-                Rect::from_center_size(center + offset_vector, Vec2::splat(shortest_side)),
-                ui,
-                &mut hovering_buttons,
-                pointer,
-                style,
-                Some(split),
-            ) {
-                destination = Some(split_destination);
+            let offset_vector = match split {
+                None => Vec2::ZERO,
+                Some(Split::Above) => vec2(0.0, -offset_value),
+                Some(Split::Below) => vec2(0.0, offset_value),
+                Some(Split::Left) => vec2(-offset_value, 0.0),
+                Some(Split::Right) => vec2(offset_value, 0.0),
+            };
+            let button = Rect::from_center_size(center + offset_vector, Vec2::splat(shortest_side));
+            if allowed(&offer, MoveRegion::Body) {
+                if button_ui(button, ui, &mut hovering_buttons, pointer, style, split) {
+                    destination = Some(offer);
+                }
+            } else if button_hit_rect(button, style).contains(pointer) {
+                // A refused button draws nothing, and its place is not the
+                // background a window falls back to.
+                over_refused_button = true;
             }
+        }
+        if over_refused_button && !hovering_buttons {
+            destination = None;
         }
         let hovering_rect = self.hover.rect.contains(pointer);
         let target_lock_state = match (hovering_rect, hovering_buttons) {
@@ -311,7 +330,7 @@ impl DragDropState {
         allowed_splits: AllowedSplits,
         windows_allowed: bool,
         window_bounds: Rect,
-        allowed: &dyn Fn(&TabDestination) -> bool,
+        allowed: Allowed<'_>,
     ) -> Option<TabDestination> {
         // If windows are not allowed, any hover over a window is immediately disallowed.
         if !windows_allowed && self.hover.dst.surface_address() != SurfaceIndex::main() {
@@ -321,7 +340,7 @@ impl DragDropState {
         // Deals with hovers over tab bar and tab titles.
         if let Some(rect) = self.hover.tab {
             let destination = self.hover.dst.as_tab_destination();
-            if !allowed(&destination) {
+            if !allowed(&destination, MoveRegion::TabBar) {
                 self.update_lock(LockState::Unlocked, style, ui.ctx());
                 return None;
             }
@@ -336,7 +355,7 @@ impl DragDropState {
             return Some(destination);
         }
 
-        if self.body_refused(allowed_splits, allowed) {
+        if body_refused(&self.hover.dst, allowed_splits, allowed) {
             // The leaf takes the tab nowhere: neither highlighted, nor held,
             // nor turned into a new window from its window zone.
             self.update_lock(LockState::Unlocked, style, ui.ctx());
@@ -418,7 +437,7 @@ impl DragDropState {
             _ => None,
         });
 
-        if final_result.is_some_and(|destination| !allowed(&destination)) {
+        if final_result.is_some_and(|destination| !allowed(&destination, MoveRegion::Body)) {
             // A refused destination is neither highlighted nor held.
             self.update_lock(LockState::Unlocked, style, ui.ctx());
             return None;

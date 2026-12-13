@@ -12,8 +12,8 @@ use egui::{
     WidgetText, epaint::ClippedShape, pos2, vec2,
 };
 use egui_dock::{
-    DockArea, DockState, NodeIndex, OverlayType, Split, Style, TabDestination, TabInsert, TabPath,
-    TabViewer,
+    DockArea, DockState, MoveRegion, NodeIndex, OverlayType, Split, Style, SurfaceIndex,
+    TabDestination, TabInsert, TabMove, TabPath, TabViewer,
 };
 
 const SCREEN: Rect = Rect::from_min_max(Pos2::ZERO, pos2(800.0, 600.0));
@@ -26,11 +26,11 @@ const BUTTON: Color32 = Color32::from_rgb(70, 80, 90);
 /// Seconds per simulated frame.
 const FRAME: f64 = 0.1;
 
-type Policy = Box<dyn Fn(&DockState<String>, TabPath, &TabDestination) -> bool>;
+type Policy = Box<dyn Fn(&DockState<String>, &TabMove) -> bool>;
 
 struct Viewer {
     policy: Policy,
-    asked: RefCell<Vec<(TabPath, TabDestination)>>,
+    asked: RefCell<Vec<TabMove>>,
 }
 
 impl TabViewer for Viewer {
@@ -48,14 +48,9 @@ impl TabViewer for Viewer {
         ui.label(tab.as_str());
     }
 
-    fn allowed_move(
-        &self,
-        dock_state: &DockState<String>,
-        source: TabPath,
-        destination: &TabDestination,
-    ) -> bool {
-        self.asked.borrow_mut().push((source, *destination));
-        (self.policy)(dock_state, source, destination)
+    fn allowed_move(&self, dock_state: &DockState<String>, tab_move: &TabMove) -> bool {
+        self.asked.borrow_mut().push(*tab_move);
+        (self.policy)(dock_state, tab_move)
     }
 }
 
@@ -94,11 +89,16 @@ impl Harness {
     }
 
     fn frame(&mut self, events: Vec<Event>) -> FullOutput {
-        self.time += FRAME;
+        self.frame_dt(events, FRAME)
+    }
+
+    /// One frame of `dt` seconds.
+    fn frame_dt(&mut self, events: Vec<Event>, dt: f64) -> FullOutput {
+        self.time += dt;
         let input = RawInput {
             screen_rect: Some(SCREEN),
             time: Some(self.time),
-            predicted_dt: FRAME as f32,
+            predicted_dt: dt as f32,
             events,
             ..Default::default()
         };
@@ -162,6 +162,71 @@ impl Harness {
             .expect("tab A's title is drawn")
     }
 
+    /// Splits B's leaf: B above, a new leaf "C" below.
+    fn split_c_below_b(&mut self) {
+        let b = self.find("B");
+        self.state
+            .main_surface_mut()
+            .split_below(b.node, 0.5, vec!["C".to_owned()]);
+    }
+
+    /// Floats a new tab "W" in a window at `rect`.
+    fn float_w(&mut self, rect: Rect) -> SurfaceIndex {
+        let surface = self.state.add_window(vec!["W".to_owned()]);
+        let window = self.state.get_window_state_mut(surface).expect("a window");
+        window.set_position(rect.min);
+        window.set_size(rect.size());
+        surface
+    }
+
+    /// Where a leaf at `rect` draws a drop button: the centre one, or the
+    /// one for `split` (`OverlayType::Widgets`).
+    fn drop_button(&self, rect: Rect, split: Option<Split>) -> Pos2 {
+        let overlay = &self.style.overlay;
+        let spacing = overlay.button_spacing;
+        let inner = rect.shrink(spacing);
+        let side = ((inner.width() - 2.0 * spacing) / 3.0)
+            .min((inner.height() - 2.0 * spacing) / 3.0)
+            .min(overlay.max_button_size);
+        let step = side + spacing;
+        inner.center()
+            + match split {
+                None => vec2(0.0, 0.0),
+                Some(Split::Left) => vec2(-step, 0.0),
+                Some(Split::Right) => vec2(step, 0.0),
+                Some(Split::Above) => vec2(0.0, -step),
+                Some(Split::Below) => vec2(0.0, step),
+            }
+    }
+
+    /// A point in the empty end of a leaf's tab bar.
+    fn tab_bar(&self, rect: Rect) -> Pos2 {
+        pos2(
+            rect.max.x - 24.0,
+            rect.min.y + self.style.tab_bar.height / 2.0,
+        )
+    }
+
+    /// Every tab's path, for checking that nothing moved.
+    fn paths(&self) -> Vec<(String, TabPath)> {
+        self.state
+            .iter_all_tabs()
+            .map(|(path, tab)| (tab.clone(), path))
+            .collect()
+    }
+
+    fn release(&mut self, at: Pos2, dt: f64) {
+        self.frame_dt(
+            vec![Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }],
+            dt,
+        );
+    }
+
     fn find(&self, title: &str) -> TabPath {
         self.state
             .find_tab(&title.to_owned())
@@ -207,18 +272,32 @@ fn shows_text(output: &FullOutput, text: &str) -> bool {
 }
 
 fn allow_all() -> Policy {
-    Box::new(|_, _, _| true)
+    Box::new(|_, _| true)
 }
 
 /// Refuses every destination in the leaf that holds "B", and new windows.
 fn refuse_b_and_windows() -> Policy {
-    Box::new(|state, _, destination| match destination {
+    Box::new(|state, tab_move| match tab_move.destination {
         TabDestination::Node(path, _) => {
             let b = state.find_tab(&"B".to_owned()).expect("B stays");
-            *path != b.node_path()
+            path != b.node_path()
         }
         TabDestination::Window(_) => false,
         TabDestination::EmptySurface(_) => true,
+    })
+}
+
+/// Refuses every destination in the leaf that holds "B", from anywhere;
+/// allows new windows.
+fn refuse_b() -> Policy {
+    Box::new(|state, tab_move| match tab_move.destination {
+        TabDestination::Node(path, _) => {
+            path != state
+                .find_tab(&"B".to_owned())
+                .expect("B stays")
+                .node_path()
+        }
+        TabDestination::Window(_) | TabDestination::EmptySurface(_) => true,
     })
 }
 
@@ -238,7 +317,7 @@ fn an_allowed_split_moves_the_tab() {
 
     let asked = harness.viewer.asked.borrow();
     assert!(
-        asked.iter().any(|(_, destination)| *destination
+        asked.iter().any(|tab_move| tab_move.destination
             == TabDestination::Node(before, TabInsert::Split(Split::Right))),
         "the viewer was asked about the split it then allowed: {asked:?}"
     );
@@ -328,7 +407,7 @@ fn a_refused_window_is_not_opened() {
     ] {
         for refuse in [false, true] {
             let policy: Policy =
-                Box::new(move |_, _, destination| !(refuse && destination.is_window()));
+                Box::new(move |_, tab_move| !(refuse && tab_move.destination.is_window()));
             let mut harness = Harness::new(overlay, policy);
             harness.frame(vec![]);
             let to = in_b(&harness, x, y);
@@ -340,7 +419,7 @@ fn a_refused_window_is_not_opened() {
                     .asked
                     .borrow()
                     .iter()
-                    .any(|(_, destination)| destination.is_window()),
+                    .any(|tab_move| tab_move.destination.is_window()),
                 "{overlay:?}: the viewer was asked about the window"
             );
             if overlay == OverlayType::HighlightedAreas {
@@ -364,18 +443,6 @@ fn a_leaf_that_refuses_everything_floats_nothing() {
     // B refuses every destination in its body, and windows are allowed: a
     // drop over B, off its buttons or in its window zone, opens no window.
     // Over A's own leaf, which takes the tab, the same drop does.
-    let refuse_b: fn() -> Policy = || {
-        Box::new(|state, _, destination| match destination {
-            TabDestination::Node(path, _) => {
-                *path
-                    != state
-                        .find_tab(&"B".to_owned())
-                        .expect("B stays")
-                        .node_path()
-            }
-            TabDestination::Window(_) | TabDestination::EmptySurface(_) => true,
-        })
-    };
     for (overlay, x, y) in [
         (OverlayType::HighlightedAreas, 0.2, 0.0),
         (OverlayType::Widgets, 0.3, 0.3),
@@ -404,16 +471,32 @@ fn a_leaf_that_refuses_everything_floats_nothing() {
 
 #[test]
 fn the_drop_buttons_follow_the_answer() {
-    let only_append: Policy = Box::new(|_, _, destination| {
-        matches!(destination, TabDestination::Node(_, TabInsert::Append))
+    let only_append: Policy = Box::new(|_, tab_move| {
+        matches!(
+            tab_move.destination,
+            TabDestination::Node(_, TabInsert::Append)
+        )
     });
-    let only_splits: Policy = Box::new(|_, _, destination| {
-        matches!(destination, TabDestination::Node(_, TabInsert::Split(_)))
+    let only_splits: Policy = Box::new(|_, tab_move| {
+        matches!(
+            tab_move.destination,
+            TabDestination::Node(_, TabInsert::Split(_))
+        )
+    });
+    // The append from the tab bar is allowed, the same append from the body
+    // is not: the centre button goes, the splits stay.
+    let appends_from_the_tab_bar: Policy = Box::new(|_, tab_move| {
+        tab_move.region == MoveRegion::TabBar
+            || matches!(
+                tab_move.destination,
+                TabDestination::Node(_, TabInsert::Split(_))
+            )
     });
     for (policy, buttons) in [
         (allow_all(), 5),
         (only_append, 1),
         (only_splits, 4),
+        (appends_from_the_tab_bar, 4),
         (refuse_b_and_windows(), 0),
     ] {
         let mut harness = Harness::new(OverlayType::Widgets, policy);
@@ -447,5 +530,150 @@ fn a_refused_eject_hides_the_button() {
         let menu = harness.frame(vec![]);
         assert!(shows_text(&menu, "Close"), "the tab's menu is open");
         assert_eq!(shows_text(&menu, "Eject"), shown, "the eject button");
+    }
+}
+
+#[test]
+fn a_release_in_the_same_frame_as_the_move_is_judged_where_it_lands() {
+    // Codex's P1 on PR #126: held over C's tab bar, which takes the tab, the
+    // pointer moves onto B's, which refuses it, and is released in the same
+    // frame. The overlay's hover is a frame late; the release must not take
+    // the tab to C.
+    for overlay in [OverlayType::HighlightedAreas, OverlayType::Widgets] {
+        let mut harness = Harness::new(overlay, refuse_b_and_windows());
+        harness.split_c_below_b();
+        harness.frame(vec![]);
+        let before = harness.paths();
+        let over_c = harness.tab_bar(harness.leaf_rect("C"));
+        let over_b = harness.tab_bar(harness.leaf_rect("B"));
+        harness.drag_a_to(over_c, false);
+        harness.frame_dt(
+            vec![
+                Event::PointerMoved(over_b),
+                Event::PointerButton {
+                    pos: over_b,
+                    button: PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+            1.0 / 60.0,
+        );
+        harness.frame(vec![]);
+        assert_eq!(harness.paths(), before, "{overlay:?}: nothing moved");
+    }
+}
+
+#[test]
+fn a_held_window_target_yields_to_a_refused_leaf_under_the_pointer() {
+    // Codex's P1 on PR #126: a floating window covers part of B. Held over
+    // the window's centre button, the tab moves onto B's uncovered body and
+    // is released three idle frames later, inside the overlay's 0.3 s hold
+    // on the window. B refuses it, windows are allowed: nothing moves and
+    // no window opens.
+    let mut harness = Harness::new(OverlayType::Widgets, refuse_b());
+    harness.frame(vec![]);
+    let b = harness.leaf_rect("B");
+    let surface = harness.float_w(Rect::from_min_size(
+        pos2(b.min.x - 20.0, b.min.y + 60.0),
+        vec2(240.0, 240.0),
+    ));
+    harness.frame(vec![]);
+    harness.frame(vec![]);
+    let w = harness.state[surface][NodeIndex::root()]
+        .rect()
+        .expect("the window's leaf is laid out");
+    let before = (harness.paths(), harness.surfaces());
+    harness.drag_a_to(harness.drop_button(w, None), false);
+    let uncovered = pos2(b.max.x - 40.0, b.max.y - 60.0);
+    assert!(
+        !w.contains(uncovered),
+        "the point is on B, not on the window"
+    );
+    harness.frame_dt(vec![Event::PointerMoved(uncovered)], 1.0 / 60.0);
+    for _ in 0..3 {
+        harness.frame_dt(vec![], 1.0 / 60.0);
+    }
+    harness.release(uncovered, 1.0 / 60.0);
+    harness.frame_dt(vec![], 1.0 / 60.0);
+    assert_eq!((harness.paths(), harness.surfaces()), before);
+}
+
+#[test]
+fn a_refused_button_keeps_its_place_from_the_window_fallback() {
+    // Codex on PR #126: with B's right split refused and windows allowed, a
+    // drop where that button would be must not float the tab; off every
+    // button the window fallback still works.
+    let refuse_right: fn() -> Policy = || {
+        Box::new(|state, tab_move| {
+            let b = state
+                .find_tab(&"B".to_owned())
+                .expect("B stays")
+                .node_path();
+            tab_move.destination != TabDestination::Node(b, TabInsert::Split(Split::Right))
+        })
+    };
+    for (place, on_button, windows) in [
+        ("the refused button", true, 1),
+        ("off every button", false, 2),
+    ] {
+        let mut harness = Harness::new(OverlayType::Widgets, refuse_right());
+        harness.frame(vec![]);
+        let to = if on_button {
+            harness.drop_button(harness.leaf_rect("B"), Some(Split::Right))
+        } else {
+            in_b(&harness, 0.3, 0.3)
+        };
+        let before = harness.paths();
+        harness.drag_a_to(to, true);
+        assert_eq!(harness.surfaces(), windows, "a drop on {place}");
+        if on_button {
+            assert_eq!(harness.paths(), before, "nothing moved");
+        }
+    }
+}
+
+#[test]
+fn the_tab_bar_and_the_body_are_told_apart() {
+    // Codex's P3 on PR #126: the centre button and the tab bar's empty end
+    // both append; the region tells them apart, so a viewer can take a tab
+    // from the tab bar alone.
+    let from_the_tab_bar: fn() -> Policy =
+        || Box::new(|_, tab_move| tab_move.region == MoveRegion::TabBar);
+    for (target, moved) in [("the centre", false), ("the tab bar", true)] {
+        let mut harness = Harness::new(OverlayType::Widgets, from_the_tab_bar());
+        harness.frame(vec![]);
+        let b = harness.leaf_rect("B");
+        let to = if moved {
+            harness.tab_bar(b)
+        } else {
+            harness.drop_button(b, None)
+        };
+        let held = harness.drag_a_to(to, true);
+        if !moved {
+            assert_eq!(
+                filled(&held, LEAF_HIGHLIGHT),
+                0,
+                "the body is not highlighted"
+            );
+        }
+        assert_eq!(
+            harness.find("A").node_path() == harness.find("B").node_path(),
+            moved,
+            "A dropped on {target}"
+        );
+        let regions: Vec<MoveRegion> = harness
+            .viewer
+            .asked
+            .borrow()
+            .iter()
+            .map(|tab_move| tab_move.region)
+            .collect();
+        let expected = if moved {
+            MoveRegion::TabBar
+        } else {
+            MoveRegion::Body
+        };
+        assert!(regions.contains(&expected), "{target}: asked {regions:?}");
     }
 }

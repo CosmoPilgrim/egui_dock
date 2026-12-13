@@ -2,6 +2,33 @@ use egui::{Id, Ui, WidgetText};
 
 use crate::{DockState, NodePath, TabDestination, TabPath, TabStyle};
 
+/// What a user aimed at when asking for a tab to move.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum MoveRegion {
+    /// A leaf's tab bar, or one of its tabs.
+    TabBar,
+
+    /// A leaf's body, or an empty surface: its drop buttons or highlighted
+    /// areas, and the new window a drop there may open.
+    Body,
+
+    /// The tab context menu, whose eject button opens a new window.
+    Menu,
+}
+
+/// A move of a tab that the dock asks [`TabViewer::allowed_move`] about.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TabMove {
+    /// Where the tab is.
+    pub source: TabPath,
+
+    /// Where the tab would go.
+    pub destination: TabDestination,
+
+    /// What the user aimed at.
+    pub region: MoveRegion,
+}
+
 /// Defines how a tab should behave and be rendered inside a [`Tree`](crate::Tree).
 pub trait TabViewer {
     /// The type of tab in which you can store state to be drawn in your tabs.
@@ -94,31 +121,38 @@ pub trait TabViewer {
         true
     }
 
-    /// Specifies whether the tab at `source` may move to `destination`.
+    /// Specifies whether a tab may make the move `tab_move`.
     ///
     /// Asked before the dock state changes, for every move a user can
     /// make: a drag that appends the tab to a leaf, inserts it into a tab
     /// bar, splits a leaf, fills an empty surface or opens a new window,
-    /// and the tab context menu's eject button. One answer decides both
-    /// what a drag highlights and what a drop does: a refused destination
-    /// is neither highlighted nor taken, and does not fall back to a new
-    /// window. A leaf that refuses every destination its body offers (its
-    /// append and its splits) is a refused target as a whole: a drop
-    /// anywhere on its body opens no window either. A refused eject hides
-    /// the button.
+    /// and the tab context menu's eject button. [`TabMove::region`] tells
+    /// what the user aimed at, so a drop on a leaf's tab bar and one on its
+    /// body can be told apart even when both would append the tab.
+    ///
+    /// One answer decides both what a drag highlights and what a drop
+    /// does:
+    ///
+    /// - a refused destination is neither highlighted nor taken, and does
+    ///   not fall back to a new window; with drop buttons, a refused
+    ///   button's place stays a refused target;
+    /// - a leaf that refuses every destination its body offers (its append
+    ///   and its splits) is a refused target as a whole: a drop anywhere on
+    ///   its body opens no window either;
+    /// - the leaf under the pointer decides: a refused leaf there wins over
+    ///   a target the overlay still holds from before, and over a release
+    ///   in the same frame as the last move;
+    /// - a refused eject hides the button.
     ///
     /// `dock_state` is the state before the move. For
-    /// [`TabDestination::Window`] the rect is where the new window would
-    /// open.
+    /// [`TabDestination::Window`] the rect is the one the dock passes to
+    /// [`DockState::detach_tab`]: a tab leaving the main surface opens at
+    /// 80% of its size, and egui then frames the window and keeps it in
+    /// the dock area's bounds, so the window on screen can differ.
     ///
     /// This is asked in addition to [`allowed_in_windows`](Self::allowed_in_windows),
     /// never instead of it. By default, every move is allowed.
-    fn allowed_move(
-        &self,
-        _dock_state: &DockState<Self::Tab>,
-        _source: TabPath,
-        _destination: &TabDestination,
-    ) -> bool {
+    fn allowed_move(&self, _dock_state: &DockState<Self::Tab>, _tab_move: &TabMove) -> bool {
         true
     }
 

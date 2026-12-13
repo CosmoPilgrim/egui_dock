@@ -12,8 +12,8 @@ use crate::dock_area::tab_removal::{ForcedRemoval, TabRemoval};
 use crate::node::LeafNode;
 use crate::tab_viewer::OnCloseResponse;
 use crate::{
-    DockArea, Node, NodeIndex, Style, SurfaceIndex, TabAddAlign, TabDestination, TabIndex,
-    TabStyle, TabViewer,
+    DockArea, MoveRegion, Node, NodeIndex, Style, SurfaceIndex, TabAddAlign, TabDestination,
+    TabIndex, TabMove, TabStyle, TabViewer,
     dock_area::{
         drag_and_drop::{DragData, DragDropState, HoverData, TreeComponent},
         state::State,
@@ -401,8 +401,11 @@ impl<Tab> DockArea<'_, Tab> {
                         ));
                         let eject_allowed = tab_viewer.allowed_move(
                             self.dock_state,
-                            (path, tab_index).into(),
-                            &window,
+                            &TabMove {
+                                source: (path, tab_index).into(),
+                                destination: window,
+                                region: MoveRegion::Menu,
+                            },
                         );
                         let leaf = self.dock_state[path]
                             .get_leaf_mut()
