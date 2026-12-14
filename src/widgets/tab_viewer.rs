@@ -139,14 +139,19 @@ pub trait TabViewer {
     /// - a leaf that refuses every destination its body offers (its append
     ///   and its splits) is a refused target as a whole: a drop anywhere on
     ///   its body opens no window either;
-    /// - the place under the pointer decides: a refused leaf there wins
-    ///   over a target the overlay still holds from before; over a tab
-    ///   title the move is asked as an insert before that tab, and over
-    ///   the rest of a tab bar as an append;
-    /// - a drop is judged where the button went up, hit down to the tab
-    ///   title, the drop button or the window zone under it, even when the
-    ///   pointer moved on in the same frame: nothing held from an earlier
-    ///   frame decides it;
+    /// - the place under the pointer decides, topmost surface first: a
+    ///   floating window there refuses a tab that may not float, and hides
+    ///   what is behind it; a refused leaf there wins over a target the
+    ///   overlay still holds from before;
+    /// - over a tab title the move is asked as an insert at that tab's
+    ///   index, and over the rest of a tab bar as an append. The moved tab
+    ///   takes that index once it has left its own place: within its own
+    ///   tab bar it lands before the tab under the pointer when it moves
+    ///   left, and after it when it moves right;
+    /// - a drop is judged where the button that ended the drag went up,
+    ///   hit down to the tab title, the drop button, the window zone or the
+    ///   empty surface under it, even when the pointer moved or clicked on
+    ///   in the same frame: nothing held from an earlier frame decides it;
     /// - a refused eject hides the button.
     ///
     /// `dock_state` is the state before the move. For

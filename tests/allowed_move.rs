@@ -8,8 +8,8 @@
 use std::cell::RefCell;
 
 use egui::{
-    Color32, Context, Event, FullOutput, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape, Ui,
-    WidgetText, epaint::ClippedShape, pos2, vec2,
+    Color32, Context, Event, FullOutput, Modifiers, Order, PointerButton, Pos2, RawInput, Rect,
+    Shape, Ui, WidgetText, epaint::ClippedShape, pos2, vec2,
 };
 use egui_dock::{
     DockArea, DockState, MoveRegion, NodeIndex, OverlayType, Split, Style, SurfaceIndex,
@@ -31,6 +31,8 @@ type Policy = Box<dyn Fn(&DockState<String>, &TabMove) -> bool>;
 struct Viewer {
     policy: Policy,
     asked: RefCell<Vec<TabMove>>,
+    /// Tabs that may not float in a window.
+    grounded: Vec<String>,
 }
 
 impl TabViewer for Viewer {
@@ -46,6 +48,10 @@ impl TabViewer for Viewer {
 
     fn ui(&mut self, ui: &mut Ui, tab: &mut String) {
         ui.label(tab.as_str());
+    }
+
+    fn allowed_in_windows(&self, tab: &mut String) -> bool {
+        !self.grounded.contains(tab)
     }
 
     fn allowed_move(&self, dock_state: &DockState<String>, tab_move: &TabMove) -> bool {
@@ -84,6 +90,7 @@ impl Harness {
             viewer: Viewer {
                 policy,
                 asked: RefCell::new(Vec::new()),
+                grounded: Vec::new(),
             },
         }
     }
@@ -113,7 +120,14 @@ impl Harness {
     /// Presses on tab "A", drags it to `to` and holds it there; releases
     /// it when `release` is true. Returns the last frame while held.
     fn drag_a_to(&mut self, to: Pos2, release: bool) -> FullOutput {
-        let from = self.tab_a();
+        self.drag("A", to, release)
+    }
+
+    /// Presses on `tab`'s title, drags it to `to` and holds it there;
+    /// releases it when `release` is true. Returns the last frame while
+    /// held.
+    fn drag(&mut self, tab: &str, to: Pos2, release: bool) -> FullOutput {
+        let from = self.title(tab);
         self.frame(vec![
             Event::PointerMoved(from),
             Event::PointerButton {
@@ -188,6 +202,37 @@ impl Harness {
         self.frame(vec![]);
     }
 
+    /// In one frame: the pointer moves to `release` and the button goes up
+    /// there; then the pointer moves to `click` and the button goes down
+    /// and up again. Then one more frame.
+    fn release_then_click(&mut self, release: Pos2, click: Pos2) {
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        self.frame_dt(
+            vec![
+                Event::PointerMoved(release),
+                button(release, false),
+                Event::PointerMoved(click),
+                button(click, true),
+                button(click, false),
+            ],
+            1.0 / 60.0,
+        );
+        self.frame(vec![]);
+    }
+
+    /// Every tab's title, surface by surface, node by node, in order.
+    fn order(&self) -> Vec<String> {
+        self.state
+            .iter_all_tabs()
+            .map(|(_, tab)| tab.clone())
+            .collect()
+    }
+
     /// Splits B's leaf: B above, a new leaf "C" below.
     fn split_c_below_b(&mut self) {
         let b = self.find("B");
@@ -229,6 +274,15 @@ impl Harness {
     fn tab_bar(&self, rect: Rect) -> Pos2 {
         pos2(
             rect.max.x - 24.0,
+            rect.min.y + self.style.tab_bar.height / 2.0,
+        )
+    }
+
+    /// A point in the middle of a leaf's tab bar, away from its title and
+    /// from the buttons at the bar's right end: a click there hits nothing.
+    fn bar_middle(&self, rect: Rect) -> Pos2 {
+        pos2(
+            rect.center().x,
             rect.min.y + self.style.tab_bar.height / 2.0,
         )
     }
@@ -342,8 +396,8 @@ fn refuse_b_right_split() -> Policy {
     })
 }
 
-/// Allows inserting before a tab and refuses appending, anywhere; refuses
-/// new windows.
+/// Allows inserting at a tab's index and refuses appending, anywhere;
+/// refuses new windows.
 fn inserts_only() -> Policy {
     Box::new(|_, tab_move| {
         matches!(
@@ -809,9 +863,9 @@ fn a_fast_release_on_a_refused_button_takes_nothing() {
 #[test]
 fn an_insert_on_a_tab_title_is_asked_as_an_insert() {
     // Codex's second-round P2 on PR #126: a policy that allows inserting and
-    // refuses appending. Held over B's title, A is offered an insert before
-    // B — highlighted, and taken on release. The empty end of the tab bar
-    // is an append, and refused.
+    // refuses appending. Held over B's title, A is offered an insert at B's
+    // index, before B — highlighted, and taken on release. The empty end of
+    // the tab bar is an append, and refused.
     for overlay in [OverlayType::HighlightedAreas, OverlayType::Widgets] {
         let mut harness = Harness::new(overlay, inserts_only());
         harness.frame(vec![]);
@@ -851,5 +905,130 @@ fn an_insert_on_a_tab_title_is_asked_as_an_insert() {
         harness.release(end, FRAME);
         harness.frame(vec![]);
         assert_eq!(harness.paths(), before, "{overlay:?}: nothing moved");
+    }
+}
+
+#[test]
+fn a_click_after_the_button_went_up_decides_nothing() {
+    // Codex's F8 on PR #126: in one frame the button goes up over B, which
+    // refuses the tab, and then clicks over C, which would take it. The
+    // drag ends at its own button-up; the click belongs to no drag.
+    for overlay in [OverlayType::HighlightedAreas, OverlayType::Widgets] {
+        let mut harness = Harness::new(overlay, refuse_b_and_windows());
+        harness.split_c_below_b();
+        harness.frame(vec![]);
+        let before = harness.paths();
+        let over_c = harness.tab_bar(harness.leaf_rect("C"));
+        let over_b = harness.tab_bar(harness.leaf_rect("B"));
+        harness.drag_a_to(over_c, false);
+        harness.release_then_click(over_b, harness.bar_middle(harness.leaf_rect("C")));
+        assert_eq!(harness.paths(), before, "{overlay:?}: nothing moved");
+
+        // And the other way round: up over C, then a click over B — A joins C.
+        let mut harness = Harness::new(overlay, refuse_b_and_windows());
+        harness.split_c_below_b();
+        harness.frame(vec![]);
+        let (over_c, over_b) = (
+            harness.tab_bar(harness.leaf_rect("C")),
+            harness.tab_bar(harness.leaf_rect("B")),
+        );
+        harness.drag_a_to(over_b, false);
+        harness.release_then_click(over_c, harness.bar_middle(harness.leaf_rect("B")));
+        assert_eq!(
+            harness.find("A").node_path(),
+            harness.find("C").node_path(),
+            "{overlay:?}: A joined C, where the drag's button went up"
+        );
+    }
+}
+
+#[test]
+fn a_floating_window_refuses_for_the_tab_bar_behind_it() {
+    // Codex's F9 on PR #126: a floating window covers the empty part of A's
+    // tab bar, and B may not float. Over the window, B is neither offered
+    // the bar behind it nor dropped there: the window on top refuses.
+    for overlay in [OverlayType::HighlightedAreas, OverlayType::Widgets] {
+        let mut harness = Harness::new(overlay, allow_all());
+        harness.viewer.grounded = vec!["B".to_owned()];
+        harness.frame(vec![]);
+        let a = harness.leaf_rect("A");
+        let surface = harness.float_w(Rect::from_min_size(
+            pos2(a.min.x + 150.0, a.min.y + 2.0),
+            vec2(200.0, 200.0),
+        ));
+        harness.frame(vec![]);
+        harness.frame(vec![]);
+        let w = harness.state[surface][NodeIndex::root()]
+            .rect()
+            .expect("the window's leaf is laid out");
+        let bar = harness.style.tab_bar.height;
+        let a_bar = Rect::from_min_size(a.min, vec2(a.width(), bar));
+        let over = pos2(w.center().x, (w.min.y + a_bar.max.y) / 2.0);
+        assert!(
+            w.contains(over) && a_bar.contains(over),
+            "the point is on the window and over A's tab bar: {w:?} {a_bar:?} {over:?}"
+        );
+        assert_eq!(
+            harness.ctx.layer_id_at(over).map(|layer| layer.order),
+            Some(Order::Middle),
+            "the window is on top there"
+        );
+        let before = (harness.paths(), harness.surfaces());
+        let held = harness.drag("B", over, false);
+        assert_eq!(
+            filled(&held, SELECTION) + filled(&held, LEAF_HIGHLIGHT),
+            0,
+            "{overlay:?}: nothing is highlighted"
+        );
+        harness.release(over, FRAME);
+        harness.frame(vec![]);
+        assert_eq!(
+            (harness.paths(), harness.surfaces()),
+            before,
+            "{overlay:?}: nothing moved"
+        );
+    }
+}
+
+#[test]
+fn a_fast_release_reaches_an_empty_main_surface() {
+    // Codex's F10 on PR #126: the main surface is empty and W floats. Held
+    // over its own window, W moves to the middle of the exposed main
+    // surface and is released in the same frame: it docks there.
+    let mut harness = Harness::new(OverlayType::Widgets, allow_all());
+    let surface = harness.float_w(Rect::from_min_size(pos2(40.0, 60.0), vec2(240.0, 240.0)));
+    harness.state.remove_tab(harness.find("A"));
+    harness.state.remove_tab(harness.find("B"));
+    assert!(harness.state.main_surface().is_empty(), "the main is empty");
+    harness.frame(vec![]);
+    harness.frame(vec![]);
+    let w = harness.state[surface][NodeIndex::root()]
+        .rect()
+        .expect("the window's leaf is laid out");
+    let middle = SCREEN.center();
+    assert!(!w.contains(middle), "the middle is not under the window");
+    harness.drag("W", harness.drop_button(w, None), false);
+    harness.fast_release(middle, middle);
+    assert_eq!(
+        harness.find("W").surface,
+        SurfaceIndex::main(),
+        "W docked on the main surface"
+    );
+}
+
+#[test]
+fn a_tab_title_gives_its_index_whichever_way_the_tab_moves() {
+    // Codex's F11 on PR #126: a title supplies its tab's index, and the
+    // moved tab takes that index once it has left its own place. Moving
+    // left, it lands before the tab under the pointer; moving right, after.
+    for overlay in [OverlayType::HighlightedAreas, OverlayType::Widgets] {
+        for (tab, onto, order) in [("A", "D", ["C", "D", "A"]), ("D", "A", ["D", "A", "C"])] {
+            let mut harness = Harness::new(overlay, allow_all());
+            harness.state = DockState::new(vec!["A".to_owned(), "C".to_owned(), "D".to_owned()]);
+            harness.frame(vec![]);
+            let title = harness.title(onto);
+            harness.drag(tab, title, true);
+            assert_eq!(harness.order(), order, "{overlay:?}: {tab} onto {onto}");
+        }
     }
 }

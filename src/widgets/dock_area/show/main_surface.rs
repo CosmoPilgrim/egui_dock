@@ -20,6 +20,7 @@ impl<Tab> DockArea<'_, Tab> {
         if self.dock_state.main_surface().is_empty() {
             let rect = ui.available_rect_before_wrap();
             let response = ui.allocate_rect(rect, Sense::hover());
+            state.empty_main = Some(rect);
             if response.contains_pointer() {
                 ui.memory_mut(|mem| {
                     mem.data.insert_temp(

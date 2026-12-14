@@ -12,6 +12,9 @@ pub(super) struct State {
     /// Every tab title's rect as the last frame drew it: what a release is
     /// hit-tested against before this frame draws anything.
     pub tab_rects: Vec<(TabPath, Rect)>,
+    /// The main surface's rect as the last frame drew it, when it has no
+    /// leaf: an empty surface has no leaf for a release to hit.
+    pub empty_main: Option<Rect>,
 }
 
 impl State {
@@ -23,6 +26,7 @@ impl State {
             dnd: None,
             window_fade: None,
             tab_rects: Vec::new(),
+            empty_main: None,
         })
     }
 
