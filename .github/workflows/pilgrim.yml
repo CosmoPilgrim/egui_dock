@@ -1,0 +1,119 @@
+# The Pilgrim fork's own checks: the pre-move hook (`TabViewer::allowed_move`)
+# that Pilgrim Engine pins. Upstream's `rust.yml` runs on `main` and
+# `release-*` only; this one runs on the fork's `pilgrim/**` branches.
+#
+# One job. Its first steps decide whether the change touches code; for
+# documentation alone every later step is skipped, and the run costs the
+# checkout. On a pull request the change is the whole pull request against
+# its base; on a push it is the change since the last green push run of the
+# branch, so code whose run failed or was cancelled is tested by the next
+# run. A run started by hand runs everything.
+name: Pilgrim fork
+
+on:
+  push:
+    branches: ['pilgrim/**']
+  pull_request:
+    branches: ['pilgrim/**']
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: pilgrim-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  hook:
+    name: fmt · clippy · tests · msrv (1.95)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # The whole history: the last green revision is found in it.
+      - name: Checkout, with the whole history
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # Documentation is what no build or test reads. README.md,
+      # CHANGELOG.md and LICENSE are not: examples/text_editor.rs compiles
+      # them in, and `cargo test` builds the examples.
+      - name: Code or documentation
+        id: judge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          base=""
+          case "$EVENT" in
+            pull_request)
+              base=$(git merge-base "origin/$BASE_REF" HEAD)
+              ;;
+            push)
+              base=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow pilgrim.yml \
+                --branch "$BRANCH" --event push --status success --limit 1 \
+                --json headSha --jq '.[0].headSha // ""')
+              if [ -n "$base" ] && ! git merge-base --is-ancestor "$base" HEAD; then
+                base=""
+              fi
+              ;;
+          esac
+          if [ -z "$base" ]; then
+            echo "No base to compare with: everything runs."
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          code=false
+          while IFS= read -r file; do
+            case "$file" in
+              README.md | CHANGELOG.md) code=true ;;
+              *.md | images/* | .github/ISSUE_TEMPLATE/* | .github/PULL_REQUEST_TEMPLATE/* \
+                | .github/VOUCHED.td | .github/issue-unvouched-message) ;;
+              *) code=true ;;
+            esac
+          done < <(git diff --name-only "$base" HEAD)
+          echo "Since $base: code=$code"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
+      - name: Toolchains (stable with rustfmt and clippy, and 1.95.0)
+        if: ${{ steps.judge.outputs.code == 'true' }}
+        run: |
+          rustup toolchain install stable --profile minimal -c rustfmt,clippy --no-self-update
+          rustup toolchain install 1.95.0 --profile minimal --no-self-update
+
+      - name: Cargo cache
+        if: ${{ steps.judge.outputs.code == 'true' }}
+        uses: Swatinem/rust-cache@v2
+
+      - name: Format
+        if: ${{ steps.judge.outputs.code == 'true' }}
+        run: cargo +stable fmt --check
+
+      # The library and the tests. Upstream's examples are left out: they
+      # meet newer Clippy lints upstream has not taken yet.
+      - name: Clippy
+        if: ${{ steps.judge.outputs.code == 'true' }}
+        run: cargo +stable clippy --lib --tests --all-features -- -D warnings
+
+      - name: Tests (the hook's among them)
+        if: ${{ steps.judge.outputs.code == 'true' }}
+        run: cargo +stable test --all-features
+
+      - name: Documentation builds without warnings
+        if: ${{ steps.judge.outputs.code == 'true' }}
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo +stable doc --lib --no-deps --all-features
+
+      # Pilgrim Engine's MSRV.
+      - name: The hook's tests on 1.95
+        if: ${{ steps.judge.outputs.code == 'true' }}
+        run: cargo +1.95.0 test --all-features --test allowed_move
