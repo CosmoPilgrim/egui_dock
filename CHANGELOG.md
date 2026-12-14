@@ -13,7 +13,8 @@
   - a leaf that refuses every destination its body offers opens no window from its body either;
   - the place under the pointer decides first, topmost surface first, and the overlay previews that same place: where
     floating windows overlap, the one in front offers its place; a floating window refuses a tab that may not float and
-    hides what is behind it; a refused leaf there wins over a target the overlay still holds;
+    hides what is behind it; a target the overlay held from before yields at once to a different place under the
+    pointer;
   - over a tab title the move is asked as an insert at that tab's index, over the rest of a tab bar as an append; the
     moved tab takes that index once it has left its own place, so within its own tab bar it lands before the tab
     under the pointer when it moves left and after it when it moves right;
@@ -25,6 +26,13 @@
   By default every move is allowed.
 - `TabInsert` and `TabDestination` derive `Clone`, `Copy`, `Debug` and `PartialEq`; `TabInsert` also derives `Eq` and
   `Hash`.
+
+### Changed
+
+- The overlay previews the place a release takes: one hit test of the place under the pointer, topmost surface first,
+  serves both. Leaves no longer write a hover as they draw, so where floating windows overlap, the one drawn last no
+  longer wins the preview.
+- `OverlayFeel::max_preference_time` no longer keeps a target once a different place is under the pointer.
 
 ## egui_dock 0.20.1 - 2026/06/28
 

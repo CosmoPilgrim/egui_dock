@@ -312,7 +312,9 @@ pub struct OverlayFeel {
     /// The amount of time windows should stay faded despite not needing to, prevents quick mouse movements from causing flashing.
     pub fade_hold_time: f32,
 
-    /// Amount of time the overlay waits before dropping a preference it may have for a node.
+    /// Amount of time the overlay waits before dropping a preference it may have for a node,
+    /// while that node is still the place under the pointer. A different place under the
+    /// pointer replaces it at once, so the overlay always previews the place a release takes.
     pub max_preference_time: f32,
 
     /// Units which the buttons interact area will be expanded by.

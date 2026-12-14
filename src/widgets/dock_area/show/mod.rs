@@ -90,6 +90,15 @@ impl<Tab> DockArea<'_, Tab> {
                 state.dnd = None;
             }
             if let Some(under) = self.hover_under(ui.ctx(), &mut state, &source, tab_viewer) {
+                // A target held from before yields at once to a different
+                // place under the pointer, so the highlight always previews
+                // the place a release takes: a held drop button can lie
+                // under a floating window in front of it.
+                if let Some(held) = state.dnd.as_mut()
+                    && !held.hover.same_place(&under)
+                {
+                    held.release_hold();
+                }
                 let style = self.style.as_ref().unwrap();
                 state.set_drag_and_drop(source, under.clone(), ui.ctx(), style);
                 let tab_dst = self.show_drag_drop_overlay(ui, &mut state, tab_viewer, &under);

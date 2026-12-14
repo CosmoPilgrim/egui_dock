@@ -1137,3 +1137,141 @@ fn where_windows_overlap_the_front_one_is_previewed_and_takes_the_tab() {
         }
     }
 }
+
+#[test]
+fn a_held_button_behind_the_front_window_yields_to_the_front_window() {
+    // Codex's F12, reopened on PR #126: W floats in front of V, its tab bar
+    // across V's centre drop button. Held on the button's exposed part, A
+    // moved onto the part W covers and stayed: V's button stayed selected
+    // however long A was held, and a release joined W. The held button
+    // yields at once to W's bar under the pointer, which is both previewed
+    // and taken.
+    let mut harness = Harness::new(OverlayType::Widgets, allow_all());
+    let front = harness.float(
+        "W",
+        Rect::from_min_size(pos2(40.0, 151.0), vec2(255.0, 150.0)),
+    );
+    let rear = harness.float(
+        "V",
+        Rect::from_min_size(pos2(100.0, 20.0), vec2(400.0, 300.0)),
+    );
+    harness.frame(vec![]);
+    harness.frame(vec![]);
+    let leaf = |harness: &Harness, surface: SurfaceIndex| {
+        harness.state[surface][NodeIndex::root()]
+            .rect()
+            .expect("the window's leaf is laid out")
+    };
+    let (w, v) = (leaf(&harness, front), leaf(&harness, rear));
+
+    // A click on W's exposed part brings it to the front.
+    let w_exposed = pos2(w.min.x + 10.0, w.center().y);
+    assert!(!v.expand(8.0).contains(w_exposed), "{w:?} {v:?}");
+    for pressed in [true, false] {
+        harness.frame(vec![
+            Event::PointerMoved(w_exposed),
+            Event::PointerButton {
+                pos: w_exposed,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+    }
+    harness.frame(vec![]);
+
+    let centre = harness.drop_button(v, None);
+    let bar = harness.style.tab_bar.height;
+    let w_bar = Rect::from_min_size(w.min, vec2(w.width(), bar));
+    let covered = pos2(w.max.x - 4.0, centre.y);
+    let exposed = pos2(w.max.x + 14.0, centre.y);
+    let front_layer = harness.ctx.layer_id_at(w_exposed);
+    assert!(
+        w_bar.contains(covered),
+        "the covered point is on W's tab bar: {w_bar:?} {covered:?}"
+    );
+    assert_eq!(
+        harness.ctx.layer_id_at(covered),
+        front_layer,
+        "W is in front there"
+    );
+    assert_ne!(
+        harness.ctx.layer_id_at(exposed),
+        front_layer,
+        "V shows there"
+    );
+
+    let held = harness.drag_a_to(exposed, false);
+    let button = filled_rects(&held, SELECTION);
+    assert!(
+        button
+            .iter()
+            .any(|rect| !w.expand(1.0).contains_rect(*rect)),
+        "V's centre button is selected first: {button:?}"
+    );
+    assert!(
+        button.iter().any(|rect| rect.contains(covered)),
+        "the selected button reaches under W: {button:?} {covered:?}"
+    );
+
+    harness.frame(vec![Event::PointerMoved(covered)]);
+    let mut last = harness.frame(vec![]);
+    for _ in 0..20 {
+        last = harness.frame(vec![]);
+    }
+    let previewed = filled_rects(&last, SELECTION);
+    assert!(!previewed.is_empty(), "W's bar is previewed");
+    for rect in &previewed {
+        assert!(
+            w.expand(1.0).contains_rect(*rect),
+            "{rect:?} is in W's leaf {w:?}, not on V's button"
+        );
+    }
+    harness.release(covered, FRAME);
+    harness.frame(vec![]);
+    assert_eq!(harness.find("A").surface, front, "A joined W");
+}
+
+#[test]
+fn a_held_target_yields_at_once_to_another_leaf_of_its_window() {
+    // F12's rule beyond overlapping windows: egui_dock kept a floating
+    // window's target for `max_preference_time` after the pointer left it,
+    // so the next leaf of the same window was taken on release while the
+    // first was still previewed. The held target yields at once.
+    let mut harness = Harness::new(OverlayType::Widgets, allow_all());
+    let surface = harness.float(
+        "W",
+        Rect::from_min_size(pos2(40.0, 40.0), vec2(400.0, 300.0)),
+    );
+    harness.state[surface].split_right(NodeIndex::root(), 0.5, vec!["X".to_owned()]);
+    harness.frame(vec![]);
+    harness.frame(vec![]);
+    let (w, x) = (harness.leaf_rect("W"), harness.leaf_rect("X"));
+    let held = harness.drag_a_to(harness.drop_button(w, None), false);
+    assert!(
+        filled_rects(&held, SELECTION)
+            .iter()
+            .any(|rect| w.expand(1.0).contains_rect(*rect)),
+        "W's centre is selected first"
+    );
+    let next = harness.drop_button(x, None);
+    let moved = harness.frame(vec![Event::PointerMoved(next)]);
+    let after = harness.frame(vec![]);
+    for (frame, output) in [("the move", &moved), ("the frame after", &after)] {
+        let previewed = filled_rects(output, SELECTION);
+        assert!(!previewed.is_empty(), "{frame}: X is previewed");
+        for rect in &previewed {
+            assert!(
+                x.expand(1.0).contains_rect(*rect),
+                "{frame}: {rect:?} is in X's leaf {x:?}, not W's {w:?}"
+            );
+        }
+    }
+    harness.release(next, FRAME);
+    harness.frame(vec![]);
+    assert_eq!(
+        harness.find("A").node_path(),
+        harness.find("X").node_path(),
+        "A joined X"
+    );
+}

@@ -30,7 +30,7 @@ pub(super) struct DragData {
     pub rect: Rect,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) enum TreeComponent {
     Surface(SurfaceIndex),
     Node(NodePath),
@@ -221,6 +221,14 @@ pub(super) fn hover_refused(
         !allowed(&hover.dst.as_tab_destination(), MoveRegion::TabBar)
     } else {
         body_refused(&hover.dst, allowed_splits, allowed)
+    }
+}
+
+impl HoverData {
+    /// Whether `other` is the same place: the same leaf, tab title or
+    /// surface, and the same part of it, its tab bar or its body.
+    pub(super) fn same_place(&self, other: &Self) -> bool {
+        self.dst == other.dst && self.tab == other.tab
     }
 }
 
