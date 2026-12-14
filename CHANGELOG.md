@@ -11,8 +11,10 @@
   - a refused destination is neither highlighted nor taken and does not fall back to a new window; with drop buttons,
     a refused button's place stays a refused target;
   - a leaf that refuses every destination its body offers opens no window from its body either;
-  - the leaf under the pointer decides first: a refused leaf there wins over a target the overlay still holds, and
-    over a release in the same frame as the last move;
+  - the place under the pointer decides first: a refused leaf there wins over a target the overlay still holds; over a
+    tab title the move is asked as an insert before that tab, over the rest of a tab bar as an append;
+  - a drop is judged where the button went up, hit down to the tab title, the drop button or the window zone under
+    it, even when the pointer moved on in the same frame: nothing held from an earlier frame decides it;
   - a refused eject hides the button.
 
   By default every move is allowed.

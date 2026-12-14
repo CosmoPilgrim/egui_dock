@@ -10,6 +10,7 @@ use super::{
     tab_removal::TabRemoval,
 };
 use crate::NodePath;
+use crate::TabPath;
 use crate::dock_area::tab_removal::ForcedRemoval;
 use crate::tab_viewer::OnCloseResponse;
 use crate::{
@@ -27,6 +28,22 @@ fn window_id(surface: SurfaceIndex) -> egui::Id {
     egui::Id::new(format!("window {surface:?}"))
 }
 
+/// Where the primary button went up in this frame, if it did: the last
+/// such event's own position, whatever the pointer did after it.
+fn release_pos(ui: &Ui) -> Option<Pos2> {
+    ui.input(|i| {
+        i.events.iter().rev().find_map(|event| match *event {
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                ..
+            } => Some(pos),
+            _ => None,
+        })
+    })
+}
+
 impl<Tab> DockArea<'_, Tab> {
     /// Shows the docking hierarchy inside a [`Ui`].
     pub fn show_inside(mut self, ui: &mut Ui, tab_viewer: &mut impl TabViewer<Tab = Tab>) {
@@ -35,10 +52,14 @@ impl<Tab> DockArea<'_, Tab> {
         self.window_bounds.get_or_insert(ui.ctx().content_rect());
 
         let mut state = State::load(ui.ctx(), self.id);
+        let released = ui.input(|i| i.pointer.primary_released());
 
         // Delay hover position one frame. On touch screens hover_pos() is None when any_released()
         if !ui.input(|i| i.pointer.any_released()) {
             state.last_hover_pos = ui.input(|i| i.pointer.hover_pos());
+        } else if let Some(pos) = release_pos(ui) {
+            // A drop is judged where the button went up.
+            state.last_hover_pos = Some(pos);
         }
 
         let (drag_data, hover_data) = ui.memory_mut(|mem| {
@@ -48,26 +69,34 @@ impl<Tab> DockArea<'_, Tab> {
             )
         });
 
-        if let (Some(source), Some(hover)) = (drag_data, hover_data) {
-            let style = self.style.as_ref().unwrap();
-            state.set_drag_and_drop(source, hover, ui.ctx(), style);
-            let tab_dst = self.show_drag_drop_overlay(ui, &mut state, tab_viewer);
-            if ui.input(|i| i.pointer.primary_released())
-                && let Some(destination) = tab_dst
-            {
-                let source = {
-                    match state.dnd.as_ref().unwrap().drag.src {
-                        TreeComponent::Tab(src) => src,
-                        _ => todo!(
-                            "collections of tabs, like nodes and surfaces can't be docked (yet)"
-                        ),
-                    }
-                };
-                self.dock_state.move_tab(source, destination);
+        if let Some(source) = drag_data {
+            let hover = if released {
+                self.hover_on_release(ui.ctx(), &mut state, &source, hover_data, tab_viewer)
+            } else {
+                hover_data
+            };
+            if let Some(hover) = hover {
+                let style = self.style.as_ref().unwrap();
+                state.set_drag_and_drop(source, hover, ui.ctx(), style);
+                let tab_dst = self.show_drag_drop_overlay(ui, &mut state, tab_viewer);
+                if released && let Some(destination) = tab_dst {
+                    let source = {
+                        match state.dnd.as_ref().unwrap().drag.src {
+                            TreeComponent::Tab(src) => src,
+                            _ => todo!(
+                                "collections of tabs, like nodes and surfaces can't be docked (yet)"
+                            ),
+                        }
+                    };
+                    self.dock_state.move_tab(source, destination);
+                }
             }
         }
 
-        if ui.input(|i| i.pointer.primary_released()) {
+        // This frame records the tab titles' places afresh as it draws them.
+        state.tab_rects.clear();
+
+        if released {
             state.reset_drag();
         }
 
@@ -187,6 +216,32 @@ impl<Tab> DockArea<'_, Tab> {
         })
     }
 
+    /// The hover a release is judged by: the place under the button-up
+    /// position, hit-tested down to the tab title from the last frame's
+    /// layout. Nothing held or cached from an earlier frame decides a drop;
+    /// only an empty surface, which has no leaf to hit, keeps the hover
+    /// that reached it, and only if the release is inside it.
+    fn hover_on_release(
+        &mut self,
+        ctx: &Context,
+        state: &mut State,
+        source: &super::drag_and_drop::DragData,
+        cached: Option<HoverData>,
+        tab_viewer: &mut impl TabViewer<Tab = Tab>,
+    ) -> Option<HoverData> {
+        state.dnd = None;
+        let pos = state.last_hover_pos?;
+        let windows = match source.src {
+            TreeComponent::Tab(path) => match &mut self.dock_state[path.node_path()] {
+                Node::Leaf(leaf) => tab_viewer.allowed_in_windows(&mut leaf.tabs[path.tab.0]),
+                _ => true,
+            },
+            _ => true,
+        };
+        self.hover_at(ctx, pos, &state.tab_rects, windows)
+            .or_else(|| cached.filter(|hover| hover.dst.is_surface() && hover.rect.contains(pos)))
+    }
+
     /// Resolve where a dragged tab would land given it's dropped this frame, returns `None` when the resulting drop is an invalid move.
     fn show_drag_drop_overlay(
         &mut self,
@@ -249,15 +304,15 @@ impl<Tab> DockArea<'_, Tab> {
             )
         };
 
-        // The place under the pointer now decides first. The overlay's
-        // hover comes a frame late and may be held from an earlier target,
-        // and a release can land in the same frame as the last move: a
+        // The place under the pointer decides first: the overlay's hover
+        // comes a frame late and may be held from an earlier target, so a
         // refused place under the pointer wins over both, and over the
-        // window fallback.
-        let pointer_now = ui
-            .input(|i| i.pointer.interact_pos())
-            .or(state.last_hover_pos);
-        if let Some(under) = pointer_now.and_then(|pos| self.hover_at(ui.ctx(), pos)) {
+        // window fallback. On a release the pointer is where the button
+        // went up, and the hover is already that place's.
+        let under = state
+            .last_hover_pos
+            .and_then(|pos| self.hover_at(ui.ctx(), pos, &state.tab_rects, allowed_in_window));
+        if let Some(under) = under {
             let deserted = matches!(under.dst, TreeComponent::Node(path)
                 if path == source.node_path() && self.dock_state[path].tabs_count() == 1);
             let under_splits = if deserted {
@@ -293,16 +348,24 @@ impl<Tab> DockArea<'_, Tab> {
     }
 
     /// The leaf under `pos`, as the overlay would hover it: the topmost
-    /// floating window's leaf there, else the main surface's. A position in
-    /// a leaf's tab bar hovers the bar.
-    fn hover_at(&self, ctx: &Context, pos: Pos2) -> Option<HoverData> {
+    /// floating window's leaf there, else the main surface's. A tab that
+    /// may not float sees through windows to the main surface, as the
+    /// overlay does. In a leaf's tab bar the hover is the tab title under
+    /// `pos`, found among `tab_rects`, or else the bar itself.
+    fn hover_at(
+        &self,
+        ctx: &Context,
+        pos: Pos2,
+        tab_rects: &[(TabPath, Rect)],
+        windows: bool,
+    ) -> Option<HoverData> {
         let layer = ctx.layer_id_at(pos).map(|layer| layer.id);
         let surface = self
             .dock_state
             .valid_surface_indices()
             .iter()
             .copied()
-            .find(|surface| !surface.is_main() && Some(window_id(*surface)) == layer)
+            .find(|surface| windows && !surface.is_main() && Some(window_id(*surface)) == layer)
             .unwrap_or(SurfaceIndex::main());
         let bar = self.style.as_ref()?.tab_bar.height;
         self.dock_state[surface]
@@ -313,17 +376,35 @@ impl<Tab> DockArea<'_, Tab> {
                     _ => return None,
                 };
                 rect.contains(pos).then(|| {
+                    let path = NodePath { surface, node };
                     let tabbar = Rect::from_min_size(rect.min, Vec2::new(rect.width(), bar));
-                    HoverData {
-                        rect,
-                        dst: TreeComponent::Node(NodePath { surface, node }),
-                        tab: tabbar.contains(pos).then_some(tabbar),
+                    if !tabbar.contains(pos) {
+                        return HoverData {
+                            rect,
+                            dst: TreeComponent::Node(path),
+                            tab: None,
+                        };
+                    }
+                    match tab_rects
+                        .iter()
+                        .find(|(tab, title)| tab.node_path() == path && title.contains(pos))
+                    {
+                        Some(&(tab, title)) => HoverData {
+                            rect,
+                            dst: TreeComponent::Tab(tab),
+                            tab: Some(title),
+                        },
+                        None => HoverData {
+                            rect,
+                            dst: TreeComponent::Node(path),
+                            tab: Some(tabbar),
+                        },
                     }
                 })
             })
     }
 
-    /// Show a single surface of a [`DockState`].    /// Show a single surface of a [`DockState`].
+    /// Show a single surface of a [`DockState`].
     fn show_surface_inside(
         &mut self,
         surf_index: SurfaceIndex,

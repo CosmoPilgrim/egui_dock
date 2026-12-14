@@ -148,18 +148,44 @@ impl Harness {
     /// The centre of tab "A"'s title, found on screen: the text "A" in a
     /// tab bar.
     fn tab_a(&mut self) -> Pos2 {
+        self.title("A")
+    }
+
+    /// The centre of a tab's title, found on screen: its text in a tab bar.
+    fn title(&mut self, tab: &str) -> Pos2 {
         let output = self.frame(vec![]);
+        let leaf = self.leaf_rect(tab);
         let bar = self.style.tab_bar.height;
         flatten(&output.shapes)
             .iter()
             .find_map(|shape| match shape {
-                Shape::Text(text) if text.galley.text() == "A" => {
+                Shape::Text(text) if text.galley.text() == tab => {
                     let rect = text.galley.rect.translate(text.pos.to_vec2());
-                    (rect.center().y < bar).then_some(rect.center())
+                    (leaf.contains(rect.center()) && rect.center().y < leaf.min.y + bar)
+                        .then_some(rect.center())
                 }
                 _ => None,
             })
-            .expect("tab A's title is drawn")
+            .unwrap_or_else(|| panic!("tab {tab}'s title is drawn"))
+    }
+
+    /// In one frame: the pointer moves to `release`, the button goes up
+    /// there, and the pointer moves on to `after`. Then one more frame.
+    fn fast_release(&mut self, release: Pos2, after: Pos2) {
+        self.frame_dt(
+            vec![
+                Event::PointerMoved(release),
+                Event::PointerButton {
+                    pos: release,
+                    button: PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                },
+                Event::PointerMoved(after),
+            ],
+            1.0 / 60.0,
+        );
+        self.frame(vec![]);
     }
 
     /// Splits B's leaf: B above, a new leaf "C" below.
@@ -298,6 +324,32 @@ fn refuse_b() -> Policy {
                 .node_path()
         }
         TabDestination::Window(_) | TabDestination::EmptySurface(_) => true,
+    })
+}
+
+/// Refuses a right split of the leaf that holds "B" and new windows;
+/// allows the rest.
+fn refuse_b_right_split() -> Policy {
+    Box::new(|state, tab_move| match tab_move.destination {
+        TabDestination::Node(path, TabInsert::Split(Split::Right)) => {
+            path != state
+                .find_tab(&"B".to_owned())
+                .expect("B stays")
+                .node_path()
+        }
+        TabDestination::Window(_) => false,
+        _ => true,
+    })
+}
+
+/// Allows inserting before a tab and refuses appending, anywhere; refuses
+/// new windows.
+fn inserts_only() -> Policy {
+    Box::new(|_, tab_move| {
+        matches!(
+            tab_move.destination,
+            TabDestination::Node(_, TabInsert::Insert(_) | TabInsert::Split(_))
+        )
     })
 }
 
@@ -675,5 +727,129 @@ fn the_tab_bar_and_the_body_are_told_apart() {
             MoveRegion::Body
         };
         assert!(regions.contains(&expected), "{target}: asked {regions:?}");
+    }
+}
+
+#[test]
+fn motion_after_the_button_went_up_decides_nothing() {
+    // Codex's second P1 on PR #126: the button goes up over B, which refuses
+    // the tab, and the pointer moves back over C in the same frame. The drop
+    // is judged where the button went up, not where the frame ends.
+    for overlay in [OverlayType::HighlightedAreas, OverlayType::Widgets] {
+        let mut harness = Harness::new(overlay, refuse_b_and_windows());
+        harness.split_c_below_b();
+        harness.frame(vec![]);
+        let before = harness.paths();
+        let over_c = harness.tab_bar(harness.leaf_rect("C"));
+        let over_b = harness.tab_bar(harness.leaf_rect("B"));
+        harness.drag_a_to(over_c, false);
+        harness.fast_release(over_b, over_c);
+        assert_eq!(harness.paths(), before, "{overlay:?}: nothing moved");
+
+        // And the other way round: up over C, then over B — A joins C.
+        let mut harness = Harness::new(overlay, refuse_b_and_windows());
+        harness.split_c_below_b();
+        harness.frame(vec![]);
+        let (over_c, over_b) = (
+            harness.tab_bar(harness.leaf_rect("C")),
+            harness.tab_bar(harness.leaf_rect("B")),
+        );
+        harness.drag_a_to(over_b, false);
+        harness.fast_release(over_c, over_b);
+        assert_eq!(
+            harness.find("A").node_path(),
+            harness.find("C").node_path(),
+            "{overlay:?}: A joined C, where the button went up"
+        );
+    }
+}
+
+#[test]
+fn a_fast_release_takes_the_place_under_it_not_the_held_one() {
+    // Codex's second-round P2 on PR #126: held over B's body off every
+    // button, where a drop opens a window, the tab moves onto C's tab bar
+    // and is released in the same frame. It joins C; no window opens.
+    for overlay in [OverlayType::HighlightedAreas, OverlayType::Widgets] {
+        let mut harness = Harness::new(overlay, allow_all());
+        harness.split_c_below_b();
+        harness.frame(vec![]);
+        let window_zone = {
+            let b = harness.leaf_rect("B");
+            b.left_bottom() + vec2(8.0, -8.0)
+        };
+        let over_c = harness.tab_bar(harness.leaf_rect("C"));
+        harness.drag_a_to(window_zone, false);
+        harness.fast_release(over_c, over_c);
+        assert_eq!(harness.surfaces(), 1, "{overlay:?}: no window opened");
+        assert_eq!(
+            harness.find("A").node_path(),
+            harness.find("C").node_path(),
+            "{overlay:?}: A joined C"
+        );
+    }
+}
+
+#[test]
+fn a_fast_release_on_a_refused_button_takes_nothing() {
+    // Codex's second-round P2 on PR #126: B takes the tab at its centre and
+    // refuses its right split. Held on the centre button, the tab moves onto
+    // the right one and is released in the same frame: nothing moves.
+    let mut harness = Harness::new(OverlayType::Widgets, refuse_b_right_split());
+    harness.frame(vec![]);
+    let before = harness.paths();
+    let b = harness.leaf_rect("B");
+    let centre = harness.drop_button(b, None);
+    let right = harness.drop_button(b, Some(Split::Right));
+    harness.drag_a_to(centre, false);
+    harness.fast_release(right, right);
+    assert_eq!(harness.paths(), before, "nothing moved");
+    assert_eq!(harness.surfaces(), 1, "no window opened");
+}
+
+#[test]
+fn an_insert_on_a_tab_title_is_asked_as_an_insert() {
+    // Codex's second-round P2 on PR #126: a policy that allows inserting and
+    // refuses appending. Held over B's title, A is offered an insert before
+    // B — highlighted, and taken on release. The empty end of the tab bar
+    // is an append, and refused.
+    for overlay in [OverlayType::HighlightedAreas, OverlayType::Widgets] {
+        let mut harness = Harness::new(overlay, inserts_only());
+        harness.frame(vec![]);
+        let title = harness.title("B");
+        let held = harness.drag_a_to(title, false);
+        assert!(
+            filled(&held, SELECTION) > 0,
+            "{overlay:?}: the insert is highlighted"
+        );
+        harness.release(title, FRAME);
+        harness.frame(vec![]);
+        let (a, b) = (harness.find("A"), harness.find("B"));
+        assert_eq!(a.node_path(), b.node_path(), "{overlay:?}: A joined B");
+        assert!(
+            harness
+                .viewer
+                .asked
+                .borrow()
+                .iter()
+                .any(|tab_move| matches!(
+                    tab_move.destination,
+                    TabDestination::Node(_, TabInsert::Insert(_))
+                ) && tab_move.region == MoveRegion::TabBar),
+            "{overlay:?}: asked as an insert from the tab bar"
+        );
+
+        let mut harness = Harness::new(overlay, inserts_only());
+        harness.frame(vec![]);
+        let before = harness.paths();
+        let end = harness.tab_bar(harness.leaf_rect("B"));
+        let held = harness.drag_a_to(end, false);
+        assert_eq!(
+            filled(&held, SELECTION),
+            0,
+            "{overlay:?}: an append is not highlighted"
+        );
+        harness.release(end, FRAME);
+        harness.frame(vec![]);
+        assert_eq!(harness.paths(), before, "{overlay:?}: nothing moved");
     }
 }

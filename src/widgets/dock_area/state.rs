@@ -1,7 +1,7 @@
-use egui::{Context, Id, Pos2};
+use egui::{Context, Id, Pos2, Rect};
 
 use super::drag_and_drop::{DragData, DragDropState, HoverData};
-use crate::{Style, SurfaceIndex};
+use crate::{Style, SurfaceIndex, TabPath};
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct State {
@@ -9,6 +9,9 @@ pub(super) struct State {
     pub last_hover_pos: Option<Pos2>,
     pub dnd: Option<DragDropState>,
     pub window_fade: Option<(f64, SurfaceIndex)>,
+    /// Every tab title's rect as the last frame drew it: what a release is
+    /// hit-tested against before this frame draws anything.
+    pub tab_rects: Vec<(TabPath, Rect)>,
 }
 
 impl State {
@@ -19,6 +22,7 @@ impl State {
             last_hover_pos: None,
             dnd: None,
             window_fade: None,
+            tab_rects: Vec::new(),
         })
     }
 

@@ -445,6 +445,9 @@ impl<Tab> DockArea<'_, Tab> {
                     ));
                 }
 
+                state
+                    .tab_rects
+                    .push(((path, tab_index).into(), response.rect));
                 if let Some(pos) = state.last_hover_pos {
                     // Use response.rect.contains instead of
                     // response.hovered as the dragged tab covers
