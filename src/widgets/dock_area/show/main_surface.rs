@@ -1,12 +1,6 @@
 use egui::{Sense, Ui};
 
-use crate::{
-    DockArea, SurfaceIndex, TabViewer,
-    dock_area::{
-        drag_and_drop::{HoverData, TreeComponent},
-        state::State,
-    },
-};
+use crate::{DockArea, SurfaceIndex, TabViewer, dock_area::state::State};
 
 impl<Tab> DockArea<'_, Tab> {
     pub(super) fn show_root_surface_inside(
@@ -18,21 +12,11 @@ impl<Tab> DockArea<'_, Tab> {
         let surf_index = SurfaceIndex::main();
 
         if self.dock_state.main_surface().is_empty() {
+            // An empty surface has no leaf to hit: a dragged tab finds it
+            // by these bounds, as `DockArea::show_inside` hit-tests it.
             let rect = ui.available_rect_before_wrap();
-            let response = ui.allocate_rect(rect, Sense::hover());
+            ui.allocate_rect(rect, Sense::hover());
             state.empty_main = Some(rect);
-            if response.contains_pointer() {
-                ui.memory_mut(|mem| {
-                    mem.data.insert_temp(
-                        self.id.with("hover_data"),
-                        Some(HoverData {
-                            rect,
-                            dst: TreeComponent::Surface(surf_index),
-                            tab: None,
-                        }),
-                    );
-                });
-            }
             return;
         }
 

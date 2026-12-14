@@ -12,10 +12,10 @@ use crate::dock_area::tab_removal::{ForcedRemoval, TabRemoval};
 use crate::node::LeafNode;
 use crate::tab_viewer::OnCloseResponse;
 use crate::{
-    DockArea, MoveRegion, Node, NodeIndex, Style, SurfaceIndex, TabAddAlign, TabDestination,
-    TabIndex, TabMove, TabStyle, TabViewer,
+    DockArea, MoveRegion, NodeIndex, Style, SurfaceIndex, TabAddAlign, TabDestination, TabIndex,
+    TabMove, TabStyle, TabViewer,
     dock_area::{
-        drag_and_drop::{DragData, DragDropState, HoverData, TreeComponent},
+        drag_and_drop::{DragData, TreeComponent},
         state::State,
     },
     utils::{fade_visuals, rect_set_size_centered, rect_stroke_box},
@@ -58,7 +58,7 @@ impl<Tab> DockArea<'_, Tab> {
         if self.dock_state[path].tabs_count() == 0 {
             return;
         }
-        let tabbar_rect = self.tab_bar(
+        self.tab_bar(
             ui,
             state,
             path,
@@ -66,16 +66,7 @@ impl<Tab> DockArea<'_, Tab> {
             fade_style.map(|(style, _)| style),
             collapsed,
         );
-        self.tab_body(
-            ui,
-            state,
-            path,
-            tab_viewer,
-            spacing,
-            tabbar_rect,
-            fade_style,
-            collapsed,
-        );
+        self.tab_body(ui, state, path, tab_viewer, spacing, fade_style, collapsed);
 
         let tabs = self.dock_state[path]
             .tabs_mut()
@@ -445,17 +436,11 @@ impl<Tab> DockArea<'_, Tab> {
                     ));
                 }
 
+                // The place under a dragged tab is hit-tested against the
+                // titles' rects, as `DockArea::show_inside` does next frame.
                 state
                     .tab_rects
                     .push(((path, tab_index).into(), response.rect));
-                if let Some(pos) = state.last_hover_pos {
-                    // Use response.rect.contains instead of
-                    // response.hovered as the dragged tab covers
-                    // the underlying tab
-                    if state.drag_start.is_some() && response.rect.contains(pos) {
-                        self.tab_hover_rect = Some((response.rect, tab_index));
-                    }
-                }
 
                 (response, title_id)
             };
@@ -1187,7 +1172,6 @@ impl<Tab> DockArea<'_, Tab> {
         path: NodePath,
         tab_viewer: &mut impl TabViewer<Tab = Tab>,
         spacing: Vec2,
-        tabbar_rect: Rect,
         fade: Option<(&Style, f32)>,
         collapsed: bool,
     ) {
@@ -1199,7 +1183,6 @@ impl<Tab> DockArea<'_, Tab> {
             .leaf_mut(path)
             .expect("This node must be a leaf");
         let LeafNode {
-            rect,
             viewport,
             tabs,
             active,
@@ -1276,58 +1259,6 @@ impl<Tab> DockArea<'_, Tab> {
                         tab_viewer.ui(ui, tab);
                     });
             });
-        }
-
-        // change hover destination
-        if let Some(pointer) = state.last_hover_pos {
-            // Prevent borrow checker issues.
-            let rect = rect.to_owned();
-
-            // if the dragged tab isn't allowed in a window,
-            // it's unnecessary to change the hover state
-            let is_dragged_valid = match &state.dnd {
-                Some(DragDropState {
-                    drag: DragData { src, .. },
-                    ..
-                }) => match *src {
-                    TreeComponent::Tab(src_path) => {
-                        if let Node::Leaf(leaf) =
-                            &mut self.dock_state[src_path.surface][src_path.node]
-                        {
-                            tab_viewer.allowed_in_windows(&mut leaf.tabs[src_path.tab.0])
-                                || path.surface == SurfaceIndex::main()
-                        } else {
-                            true
-                        }
-                    }
-                    _ => unreachable!("collections of nodes can't be dragged (yet)"),
-                },
-                _ => true,
-            };
-
-            // Use rect.contains instead of response.hovered as the dragged tab covers
-            // the underlying responses.
-            if state.drag_start.is_some() && rect.contains(pointer) && is_dragged_valid {
-                let on_title_bar = tabbar_rect.contains(pointer);
-                let (dst, tab) = {
-                    match self.tab_hover_rect {
-                        Some((rect, tab_index)) => {
-                            (TreeComponent::Tab((path, tab_index).into()), Some(rect))
-                        }
-                        None => (
-                            TreeComponent::Node(path),
-                            on_title_bar.then_some(tabbar_rect),
-                        ),
-                    }
-                };
-
-                ui.memory_mut(|mem| {
-                    mem.data.insert_temp(
-                        self.id.with("hover_data"),
-                        Some(HoverData { rect, dst, tab }),
-                    );
-                });
-            }
         }
     }
 }

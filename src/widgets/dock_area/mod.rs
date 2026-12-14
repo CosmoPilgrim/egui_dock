@@ -13,7 +13,7 @@ pub use allowed_splits::AllowedSplits;
 use egui::{Id, Modifiers, emath::*};
 use tab_removal::TabRemoval;
 
-use crate::{NodePath, Style, TabIndex, TabPath, dock_state::DockState};
+use crate::{NodePath, Style, TabPath, dock_state::DockState};
 
 /// Displays a [`DockState`] in `egui`.
 pub struct DockArea<'tree, Tab> {
@@ -40,7 +40,6 @@ pub struct DockArea<'tree, Tab> {
     to_remove: Vec<TabRemoval>,
     to_detach: Vec<TabPath>,
     new_focused: Option<NodePath>,
-    tab_hover_rect: Option<(Rect, TabIndex)>,
 }
 
 // Builder
@@ -62,7 +61,6 @@ impl<'tree, Tab> DockArea<'tree, Tab> {
             to_remove: Vec::new(),
             to_detach: Vec::new(),
             new_focused: None,
-            tab_hover_rect: None,
             window_bounds: None,
             show_window_close_buttons: true,
             show_window_collapse_buttons: true,

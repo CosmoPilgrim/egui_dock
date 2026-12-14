@@ -5,7 +5,7 @@ use egui::{
 use paste::paste;
 
 use super::{
-    drag_and_drop::{HoverData, TreeComponent, hover_refused},
+    drag_and_drop::{DragData, HoverData, TreeComponent, hover_refused},
     state::State,
     tab_removal::TabRemoval,
 };
@@ -77,23 +77,22 @@ impl<Tab> DockArea<'_, Tab> {
             state.last_hover_pos = Some(pos);
         }
 
-        let (drag_data, hover_data) = ui.memory_mut(|mem| {
-            (
-                mem.data.remove_temp(self.id.with("drag_data")).flatten(),
-                mem.data.remove_temp(self.id.with("hover_data")).flatten(),
-            )
+        let drag_data = ui.memory_mut(|mem| {
+            mem.data
+                .remove_temp::<Option<DragData>>(self.id.with("drag_data"))
+                .flatten()
         });
 
         if let Some(source) = drag_data {
-            let hover = if released {
-                self.hover_on_release(ui.ctx(), &mut state, &source, tab_viewer)
-            } else {
-                hover_data
-            };
-            if let Some(hover) = hover {
+            if released {
+                // A release is judged afresh: no target held from an earlier
+                // frame decides it.
+                state.dnd = None;
+            }
+            if let Some(under) = self.hover_under(ui.ctx(), &mut state, &source, tab_viewer) {
                 let style = self.style.as_ref().unwrap();
-                state.set_drag_and_drop(source, hover, ui.ctx(), style);
-                let tab_dst = self.show_drag_drop_overlay(ui, &mut state, tab_viewer);
+                state.set_drag_and_drop(source, under.clone(), ui.ctx(), style);
+                let tab_dst = self.show_drag_drop_overlay(ui, &mut state, tab_viewer, &under);
                 if released && let Some(destination) = tab_dst {
                     let source = {
                         match state.dnd.as_ref().unwrap().drag.src {
@@ -232,18 +231,21 @@ impl<Tab> DockArea<'_, Tab> {
         })
     }
 
-    /// The hover a release is judged by: the place under the button-up
-    /// position, hit-tested from the last frame's layout down to the tab
-    /// title, the floating window on top or the empty surface's drawn
-    /// bounds. Nothing held or cached from an earlier frame decides a drop.
-    fn hover_on_release(
+    /// The place under the pointer, which the overlay previews and a
+    /// release takes; on a release the pointer is where the button went up.
+    /// It is hit-tested from the last frame's layout, topmost surface
+    /// first, down to the tab title or the empty surface's drawn bounds, so
+    /// where floating windows overlap, the one in front offers its place. A
+    /// window that takes nothing there offers nothing and lets go of a
+    /// target held from before. Nothing cached from an earlier frame
+    /// decides the place.
+    fn hover_under(
         &mut self,
         ctx: &Context,
         state: &mut State,
-        source: &super::drag_and_drop::DragData,
+        source: &DragData,
         tab_viewer: &mut impl TabViewer<Tab = Tab>,
     ) -> Option<HoverData> {
-        state.dnd = None;
         let pos = state.last_hover_pos?;
         let windows = match source.src {
             TreeComponent::Tab(path) => match &mut self.dock_state[path.node_path()] {
@@ -254,16 +256,25 @@ impl<Tab> DockArea<'_, Tab> {
         };
         match self.hover_at(ctx, pos, &state.tab_rects, state.empty_main, windows) {
             Under::Place(hover) => Some(hover),
-            Under::Shut | Under::Outside => None,
+            Under::Shut => {
+                if let Some(held) = state.dnd.as_mut() {
+                    held.release_hold();
+                }
+                None
+            }
+            Under::Outside => None,
         }
     }
 
     /// Resolve where a dragged tab would land given it's dropped this frame, returns `None` when the resulting drop is an invalid move.
+    ///
+    /// `under` is the place under the pointer, from [`Self::hover_under`].
     fn show_drag_drop_overlay(
         &mut self,
         ui: &Ui,
         state: &mut State,
         tab_viewer: &impl TabViewer<Tab = Tab>,
+        under: &HoverData,
     ) -> Option<TabDestination> {
         let drag_state = state.dnd.as_mut().unwrap();
         let style = self.style.as_ref().unwrap();
@@ -320,36 +331,18 @@ impl<Tab> DockArea<'_, Tab> {
             )
         };
 
-        // The place under the pointer decides first: the overlay's hover
-        // comes a frame late and may be held from an earlier target, so a
-        // refused place under the pointer wins over both, and over the
-        // window fallback. A floating window on top refuses for whatever is
-        // behind it. On a release the pointer is where the button went up,
-        // and the hover is already that place's.
-        let under = state.last_hover_pos.map(|pos| {
-            self.hover_at(
-                ui.ctx(),
-                pos,
-                &state.tab_rects,
-                state.empty_main,
-                allowed_in_window,
-            )
-        });
-        let refused = match &under {
-            Some(Under::Place(under)) => {
-                let deserted = matches!(under.dst, TreeComponent::Node(path)
-                    if path == source.node_path() && self.dock_state[path].tabs_count() == 1);
-                let under_splits = if deserted {
-                    AllowedSplits::None
-                } else {
-                    self.allowed_splits
-                };
-                hover_refused(under, under_splits, &allowed)
-            }
-            Some(Under::Shut) => true,
-            Some(Under::Outside) | None => false,
+        // The place under the pointer decides first: the overlay may still
+        // hold an earlier target, so a refused place under the pointer wins
+        // over it, and over the window fallback. On a release nothing is
+        // held, and the hover is that place.
+        let deserted = matches!(under.dst, TreeComponent::Node(path)
+            if path == source.node_path() && self.dock_state[path].tabs_count() == 1);
+        let under_splits = if deserted {
+            AllowedSplits::None
+        } else {
+            self.allowed_splits
         };
-        if refused {
+        if hover_refused(under, under_splits, &allowed) {
             drag_state.release_hold();
             return None;
         }

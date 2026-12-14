@@ -11,8 +11,9 @@
   - a refused destination is neither highlighted nor taken and does not fall back to a new window; with drop buttons,
     a refused button's place stays a refused target;
   - a leaf that refuses every destination its body offers opens no window from its body either;
-  - the place under the pointer decides first, topmost surface first: a floating window there refuses a tab that may
-    not float and hides what is behind it; a refused leaf there wins over a target the overlay still holds;
+  - the place under the pointer decides first, topmost surface first, and the overlay previews that same place: where
+    floating windows overlap, the one in front offers its place; a floating window refuses a tab that may not float and
+    hides what is behind it; a refused leaf there wins over a target the overlay still holds;
   - over a tab title the move is asked as an insert at that tab's index, over the rest of a tab bar as an append; the
     moved tab takes that index once it has left its own place, so within its own tab bar it lands before the tab
     under the pointer when it moves left and after it when it moves right;

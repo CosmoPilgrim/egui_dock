@@ -139,10 +139,12 @@ pub trait TabViewer {
     /// - a leaf that refuses every destination its body offers (its append
     ///   and its splits) is a refused target as a whole: a drop anywhere on
     ///   its body opens no window either;
-    /// - the place under the pointer decides, topmost surface first: a
-    ///   floating window there refuses a tab that may not float, and hides
-    ///   what is behind it; a refused leaf there wins over a target the
-    ///   overlay still holds from before;
+    /// - the place under the pointer decides, topmost surface first, and
+    ///   the overlay previews that same place: where floating windows
+    ///   overlap, the one in front offers its place; a floating window
+    ///   refuses a tab that may not float, and hides what is behind it; a
+    ///   refused leaf there wins over a target the overlay still holds
+    ///   from before;
     /// - over a tab title the move is asked as an insert at that tab's
     ///   index, and over the rest of a tab bar as an append. The moved tab
     ///   takes that index once it has left its own place: within its own

@@ -243,7 +243,12 @@ impl Harness {
 
     /// Floats a new tab "W" in a window at `rect`.
     fn float_w(&mut self, rect: Rect) -> SurfaceIndex {
-        let surface = self.state.add_window(vec!["W".to_owned()]);
+        self.float("W", rect)
+    }
+
+    /// Floats a new tab `tab` in a window at `rect`.
+    fn float(&mut self, tab: &str, rect: Rect) -> SurfaceIndex {
+        let surface = self.state.add_window(vec![tab.to_owned()]);
         let window = self.state.get_window_state_mut(surface).expect("a window");
         window.set_position(rect.min);
         window.set_size(rect.size());
@@ -335,6 +340,17 @@ fn flatten(shapes: &[ClippedShape]) -> Vec<Shape> {
         walk(&clipped.shape, &mut out);
     }
     out
+}
+
+/// The rects filled with `colour`.
+fn filled_rects(output: &FullOutput, colour: Color32) -> Vec<Rect> {
+    flatten(&output.shapes)
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::Rect(rect) if rect.fill == colour => Some(rect.rect),
+            _ => None,
+        })
+        .collect()
 }
 
 /// How many rects are filled with `colour`.
@@ -1029,6 +1045,95 @@ fn a_tab_title_gives_its_index_whichever_way_the_tab_moves() {
             let title = harness.title(onto);
             harness.drag(tab, title, true);
             assert_eq!(harness.order(), order, "{overlay:?}: {tab} onto {onto}");
+        }
+    }
+}
+
+#[test]
+fn where_windows_overlap_the_front_one_is_previewed_and_takes_the_tab() {
+    // Codex's F12 on PR #126: two floating windows overlap, the first made
+    // brought to the front. Held over the overlap of their tab bars, A was
+    // previewed in the rear window's bar and dropped in the front one's;
+    // with the rear window refused, nothing was previewed at all. The front
+    // window's place is both previewed and taken.
+    let refuse_rear = |rear: SurfaceIndex| -> Policy {
+        Box::new(move |_, tab_move| {
+            !matches!(tab_move.destination,
+                TabDestination::Node(path, _) if path.surface == rear)
+        })
+    };
+    for overlay in [OverlayType::HighlightedAreas, OverlayType::Widgets] {
+        for rear_refused in [false, true] {
+            let mut harness = Harness::new(overlay, allow_all());
+            let front = harness.float(
+                "W",
+                Rect::from_min_size(pos2(160.0, 100.0), vec2(250.0, 200.0)),
+            );
+            let rear = harness.float(
+                "V",
+                Rect::from_min_size(pos2(200.0, 110.0), vec2(250.0, 200.0)),
+            );
+            if rear_refused {
+                harness.viewer.policy = refuse_rear(rear);
+            }
+            harness.frame(vec![]);
+            harness.frame(vec![]);
+            let leaf = |harness: &Harness, surface: SurfaceIndex| {
+                harness.state[surface][NodeIndex::root()]
+                    .rect()
+                    .expect("the window's leaf is laid out")
+            };
+            let (w, v) = (leaf(&harness, front), leaf(&harness, rear));
+
+            // A click on W's exposed part brings it to the front.
+            let w_exposed = pos2(w.min.x + 10.0, w.center().y);
+            let v_exposed = pos2(v.max.x - 10.0, v.center().y);
+            assert!(!v.contains(w_exposed) && !w.contains(v_exposed));
+            for pressed in [true, false] {
+                harness.frame(vec![
+                    Event::PointerMoved(w_exposed),
+                    Event::PointerButton {
+                        pos: w_exposed,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ]);
+            }
+            harness.frame(vec![]);
+
+            let bar = harness.style.tab_bar.height;
+            let over = pos2(
+                (v.min.x + w.max.x) / 2.0,
+                (w.min.y.max(v.min.y) + (w.min.y + bar).min(v.min.y + bar)) / 2.0,
+            );
+            let w_bar = Rect::from_min_size(w.min, vec2(w.width(), bar));
+            let v_bar = Rect::from_min_size(v.min, vec2(v.width(), bar));
+            assert!(
+                w_bar.contains(over) && v_bar.contains(over),
+                "over both tab bars: {w_bar:?} {v_bar:?} {over:?}"
+            );
+            let front_layer = harness.ctx.layer_id_at(w_exposed);
+            assert_eq!(
+                harness.ctx.layer_id_at(over),
+                front_layer,
+                "W is in front there"
+            );
+            assert_ne!(harness.ctx.layer_id_at(v_exposed), front_layer);
+
+            let case = format!("{overlay:?}, rear refused: {rear_refused}");
+            let held = harness.drag_a_to(over, false);
+            let previewed = filled_rects(&held, SELECTION);
+            assert!(!previewed.is_empty(), "{case}: the front bar is previewed");
+            for rect in &previewed {
+                assert!(
+                    w.expand(1.0).contains_rect(*rect),
+                    "{case}: {rect:?} is in the front window's leaf {w:?}, not the rear's {v:?}"
+                );
+            }
+            harness.release(over, FRAME);
+            harness.frame(vec![]);
+            assert_eq!(harness.find("A").surface, front, "{case}: A joined W");
         }
     }
 }
