@@ -59,6 +59,16 @@ fn release_pos(ui: &Ui) -> Option<Pos2> {
     })
 }
 
+/// The egui id of what the dock area `dock_area` draws for the node at
+/// `path`: its leaf's `Ui` is the `"node"`, its splitter the `"separator"`.
+/// It is the node's own. It takes nothing from what is drawn before it, so
+/// a move elsewhere in the tree leaves it as it was.
+fn node_id(dock_area: egui::Id, path: NodePath, part: &str) -> egui::Id {
+    dock_area
+        .with((path.surface, "surface"))
+        .with((path.node, part))
+}
+
 impl<Tab> DockArea<'_, Tab> {
     /// Shows the docking hierarchy inside a [`Ui`].
     pub fn show_inside(mut self, ui: &mut Ui, tab_viewer: &mut impl TabViewer<Tab = Tab>) {
@@ -483,7 +493,38 @@ impl<Tab> DockArea<'_, Tab> {
         }
     }
 
+    /// Draws the surface's tree in a scope of the tree's shape: its leaves'
+    /// indices, which no two ways of splitting share. A move can give a leaf
+    /// or a splitter another node and leave it in its place on screen. egui
+    /// then sees another layout there, with another parent, not a widget
+    /// whose id is not stable. The shape is the one that is drawn: a drop is
+    /// taken before this.
+    ///
+    /// The scope around it is the same whatever the tree. It has the same
+    /// rect, so egui does not take the scope of the shape itself for a
+    /// widget whose id changed.
     fn render_nodes(
+        &mut self,
+        ui: &mut Ui,
+        tab_viewer: &mut impl TabViewer<Tab = Tab>,
+        state: &mut State,
+        surf_index: SurfaceIndex,
+        fade_style: Option<(&Style, f32)>,
+    ) {
+        let shape: Vec<usize> = self.dock_state[surf_index]
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| node.is_leaf())
+            .map(|(index, _)| index)
+            .collect();
+        ui.push_id("nodes", |ui| {
+            ui.push_id(shape, |ui| {
+                self.render_nodes_inside(ui, tab_viewer, state, surf_index, fade_style);
+            });
+        });
+    }
+
+    fn render_nodes_inside(
         &mut self,
         ui: &mut Ui,
         tab_viewer: &mut impl TabViewer<Tab = Tab>,
@@ -672,6 +713,7 @@ impl<Tab> DockArea<'_, Tab> {
 
         let style = fade_style.unwrap_or_else(|| self.style.as_ref().unwrap());
         let pixels_per_point = ui.ctx().pixels_per_point();
+        let id = node_id(self.id, path, "separator");
 
         duplicate! {
             [
@@ -691,7 +733,7 @@ impl<Tab> DockArea<'_, Tab> {
                 expand.dim_point += style.separator.extra_interact_width / 2.0;
                 let interact_rect = separator.expand2(expand);
 
-                let response = ui.allocate_rect(interact_rect, Sense::click_and_drag())
+                let response = ui.interact(interact_rect, id, Sense::click_and_drag())
                     .on_hover_and_drag_cursor(paste!{ CursorIcon::[<Resize orientation>]});
 
                 let should_respond_to_arrow_keys = ui.input(|i| i.modifiers.command || i.modifiers.shift);

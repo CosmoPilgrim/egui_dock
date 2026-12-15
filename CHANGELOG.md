@@ -34,6 +34,15 @@
   longer wins the preview.
 - `OverlayFeel::max_preference_time` no longer keeps a target once a different place is under the pointer.
 
+### Fixed
+
+- A move no longer makes egui report the dock's own widgets as "changed id between passes", with red outlines in a debug
+  build. Leaves and splitters take their egui ids from the dock area, the surface and their node, not from the order they
+  are drawn in; each surface draws its tree in a scope of the tree's shape, so a leaf that a move gives another node in
+  the same place on screen is another layout's; and the widget that holds a dragged tab's place in the bar has a `Ui` of
+  its own. This covers a drop, taken or refused, an eject, a tab removed between frames and a leaf that has no room, in
+  the main surface and in windows alike.
+
 ## egui_dock 0.20.1 - 2026/06/28
 
 ### Fixed

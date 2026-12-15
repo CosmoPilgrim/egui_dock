@@ -49,7 +49,7 @@ impl<Tab> DockArea<'_, Tab> {
             UiBuilder::new()
                 .max_rect(rect)
                 .layout(Layout::top_down_justified(Align::Min))
-                .id_salt((path.node, "node")),
+                .id(super::node_id(self.id, path, "node")),
         );
         let spacing = ui.spacing().item_spacing;
         ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -272,11 +272,7 @@ impl<Tab> DockArea<'_, Tab> {
         };
 
         for tab_index in 0..tabs_len {
-            let id = self
-                .id
-                .with((path.surface, "surface"))
-                .with((path.node, "node"))
-                .with((tab_index, "tab"));
+            let id = super::node_id(self.id, path, "node").with((tab_index, "tab"));
             let tab_index = TabIndex(tab_index);
             let is_being_dragged = tabs_ui.ctx().is_being_dragged(id)
                 && tabs_ui.input(|i| i.pointer.is_decidedly_dragging())
@@ -322,8 +318,13 @@ impl<Tab> DockArea<'_, Tab> {
                     .response;
                 let title_id = response.id;
 
-                let response =
-                    tabs_ui.interact(response.rect, id.with("dragged"), Sense::click_and_drag());
+                // The tab's place in the bar is held by a widget in a `Ui`
+                // of its own. Once the drag ends the title is back in that
+                // place, and egui sees another parent there, not a widget
+                // whose id changed.
+                let response = tabs_ui
+                    .new_child(UiBuilder::new().id(id.with("place")))
+                    .interact(response.rect, id.with("dragged"), Sense::click_and_drag());
 
                 if let Some(pointer_pos) = tabs_ui.ctx().pointer_interact_pos() {
                     let start = *state.drag_start.get_or_insert(pointer_pos);
